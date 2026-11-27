@@ -148,7 +148,6 @@ export class PiTemplateAgent implements TemplateAgent {
         const observation = await prepareTemplateImageViews(
             request.image,
             request.signal,
-            "content",
         );
         const output = await this.#run(this.#agent, {
             prompt:
@@ -177,7 +176,6 @@ export class PiTemplateAgent implements TemplateAgent {
         const observation = await prepareTemplateImageViews(
             request.image,
             request.signal,
-            "content",
         );
         const plan = readTemplatePlan(request.plan);
         const responseSchema = templateInspectionResponseSchema(

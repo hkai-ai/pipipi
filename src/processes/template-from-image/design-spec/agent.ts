@@ -10,7 +10,6 @@ import {
     PiStructuredAgent,
     type PiStructuredAgentOptions,
 } from "../../../agent-runtime/structured.js";
-import { measureContentContours } from "../contours.js";
 import type { TemplateImage } from "../image.js";
 import { compilePromptSchema } from "./contract.js";
 
@@ -123,7 +122,6 @@ export class PiPrintDesignAgent implements PrintDesignAgent {
     }
     async #images(request: PrintDesignRequest) {
         const source = Buffer.from(request.image.data, "base64");
-        const contours = await measureContentContours(source, request.signal);
         const backgrounds = request.image.hasTransparency
             ? (["#ffffff", "#101010"] as const)
             : [];
@@ -141,7 +139,6 @@ export class PiPrintDesignAgent implements PrintDesignAgent {
                 imageViews: backgrounds.length
                     ? "原图含透明通道：附件1为白底总览（核对深色线条与构图），附件2为深黑底总览（核对浅色元素与透明边界）。"
                     : "附件1是唯一原图总览，整体布局、主体数量及空间关系以它为准。",
-                pixelContours: contours,
                 appendedBackgrounds: backgrounds,
                 width: request.image.width,
                 height: request.image.height,

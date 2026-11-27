@@ -466,6 +466,7 @@ it("印花 v4 单轮编译与按需修正均使用隔离无 Tool 会话、精简
     const outputs = [value, value];
     const payloads: unknown[] = [];
     const seenImages: number[] = [];
+    const seenPrompts: Record<string, unknown>[] = [];
     const dispose = vi.fn();
     const sessionFactory: NonNullable<
         PiStructuredAgentOptions["sessionFactory"]
@@ -503,9 +504,12 @@ it("印花 v4 单轮编译与按需修正均使用隔离无 Tool 会话、精简
                 model,
                 agent: control,
                 prompt: async (
-                    _text: string,
+                    text: string,
                     request: { images: { data: string; mimeType: string }[] },
                 ) => {
+                    seenPrompts.push(
+                        JSON.parse(text) as Record<string, unknown>,
+                    );
                     seenImages.push(request.images.length);
                     for (const view of request.images) {
                         expect(view.mimeType).toBe("image/webp");
@@ -562,6 +566,9 @@ it("印花 v4 单轮编译与按需修正均使用隔离无 Tool 会话、精简
         }),
     ).toEqual(value);
     expect(seenImages).toEqual([2, 1]);
+    for (const prompt of seenPrompts) {
+        expect(prompt.evidence).not.toHaveProperty("pixelContours");
+    }
     for (const payload of payloads) {
         expect(payload).toMatchObject({
             prompt_cache_key: `print-design-template-compiler:${skillRef.version}`,

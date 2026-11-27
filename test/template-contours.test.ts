@@ -85,20 +85,10 @@ describe("内容轮廓的像素依据", () => {
             width: 960,
             height: 480,
         };
-        const views = await prepareTemplateImageViews(
-            image,
-            signal(),
-            "content",
-        );
+        const views = await prepareTemplateImageViews(image, signal());
         expect(views.images[0].data).toBe(image.data);
         expect(views.contours).toMatchObject({ width: 480, height: 240 });
         expect(views.context).toContain("不是字体基线");
-        const regions = await prepareTemplateImageViews(
-            image,
-            signal(),
-            "regions",
-        );
-        expect(regions.context).not.toContain("辅助像素测量");
     });
 
     it("背景不均匀或无内容时不制造轮廓依据", async () => {
