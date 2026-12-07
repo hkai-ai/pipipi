@@ -108,7 +108,8 @@ export class StudioWorkspace {
     }
 
     async finish() {
-        if (this.hasPendingChanges()) await this.compile();
+        if (!this.compileLimitReached && this.hasPendingChanges())
+            await this.compile();
     }
 
     private compiledPatch() {

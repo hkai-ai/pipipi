@@ -8,10 +8,8 @@ import type {
 import { createProcessingApplication } from "../src/api/application.js";
 import { OpenAIImageGenerationClient } from "../src/business-api/openai-image-generation.js";
 import { createProcessExecutor } from "../src/processes/catalog.js";
-import {
-    type AssetReceipt,
-    StudioCallbacks,
-} from "../src/processes/maker-app-studio/callbacks.js";
+import type { AssetResult } from "../src/processes/maker-app-studio/assets.js";
+import { StudioCallbacks } from "../src/processes/maker-app-studio/callbacks.js";
 import { createStudioRegistration } from "../src/processes/maker-app-studio/registration.js";
 
 const turnId = "cm0123456789abcdefghijklm";
@@ -52,21 +50,25 @@ const finished: TooledAgentResult = {
     toolCalls: 1,
 };
 
-type ToolResponse = { instruction?: string; results: AssetReceipt[] };
+type ToolResponse = { instruction?: string; results: AssetResult[] };
 
 async function paint(
     agent: TooledAgentRequest,
     labels: string[],
+    firstPrompt?: string,
 ): Promise<ToolResponse> {
     const tool = agent.tools.find((tool) => tool.name === "generate_assets");
     if (!tool) throw new Error("缺少素材工具");
     const result = await tool.execute(
         "paint",
         {
-            assets: labels.map((label) => ({
+            assets: labels.map((label, index) => ({
                 label,
                 group: "食材",
-                prompt: `画一个${label}`,
+                prompt:
+                    index === 0 && firstPrompt !== undefined
+                        ? firstPrompt
+                        : `画一个${label}`,
             })),
         },
         agent.signal,
@@ -290,6 +292,8 @@ it("三张素材逐张推送，Agent 收到拒审原因并只采用另两张回�
         expect(JSON.parse(String(init?.body))).toMatchObject({
             background: "transparent",
             output_format: "png",
+            model: "gpt-image-1.5",
+            size: "1024x1024",
             n: 1,
         });
     }
@@ -364,10 +368,10 @@ it.each([
 );
 
 it.each(["accepted", "LIMIT"])(
-    "素材采纳数达限或入库返回 %s 后，本轮停止所有工具与补编",
+    "素材采纳数达限或入库返回 %s 后，继续编译但停止生图",
     async (receipt) => {
         const compile = vi.fn(() =>
-            Response.json({ status: "OK", bundleHash: "unexpected" }),
+            Response.json({ status: "OK", bundleHash: "red" }),
         );
         const upload = vi.fn(() =>
             receipt === "accepted"
@@ -395,14 +399,14 @@ it.each(["accepted", "LIMIT"])(
                             : { status: "rejected", reason: "LIMIT" },
                     ],
                 });
-                const stopped = await callWorkspaceTool(agent, "compile");
-                expect(batch.instruction).toEqual(expect.any(String));
-                expect(stopped).toMatchObject({
-                    ok: false,
+                expect(await callWorkspaceTool(agent, "compile")).toMatchObject(
+                    { status: "OK", bundleHash: "red" },
+                );
+                expect(await paint(agent, ["辣椒"])).toMatchObject({
                     code: "BUDGET_REACHED",
-                    instruction: batch.instruction,
+                    results: [],
                 });
-                return { ...finished, toolCalls: 3 };
+                return { ...finished, toolCalls: 4 };
             },
         });
         expect(
@@ -415,14 +419,14 @@ it.each(["accepted", "LIMIT"])(
         ).toMatchObject({
             status: "succeeded",
             output: {
-                evidence: { budgetStop: "soft", toolCalls: 3 },
-                qaReport: { rounds: 0, compilePassed: false },
+                evidence: { budgetStop: "soft", toolCalls: 4 },
+                qaReport: { rounds: 1, compilePassed: true },
             },
             cost: { amount: 0.04, complete: true },
         });
         expect(turn.render).toHaveBeenCalledTimes(1);
         expect(upload).toHaveBeenCalledTimes(1);
-        expect(compile).not.toHaveBeenCalled();
+        expect(compile).toHaveBeenCalledTimes(1);
     },
 );
 
@@ -576,5 +580,41 @@ it.each([401, 409, 503])(
         });
         expect(turn.render).toHaveBeenCalledTimes(1);
         expect(upload).toHaveBeenCalledTimes(status === 503 ? 3 : 1);
+    },
+);
+
+it.each(["发出前校验失败", "供应商拒绝", "发出后超时"])(
+    "单张%s后仍交付下一张素材并按派发结果计费",
+    async (failure) => {
+        let receipts: ToolResponse | undefined;
+        const turn = await studio({
+            upload: () => accepted("蘑菇", "b"),
+            async run(agent) {
+                receipts = await paint(
+                    agent,
+                    ["汉堡", "蘑菇"],
+                    failure === "发出前校验失败" ? " " : undefined,
+                );
+                return finished;
+            },
+        });
+        if (failure === "供应商拒绝")
+            turn.render.mockResolvedValueOnce(
+                Response.json({}, { status: 400 }),
+            );
+        if (failure === "发出后超时")
+            turn.render.mockRejectedValueOnce(
+                new DOMException("超时", "TimeoutError"),
+            );
+        expect(await turn.execute()).toMatchObject({
+            status: "succeeded",
+            cost: { amount: 0.04, complete: failure !== "发出后超时" },
+        });
+        expect(receipts).toMatchObject({
+            results: [
+                { status: "rejected", reason: "GENERATION_FAILED" },
+                { status: "accepted", assetId: "row-b" },
+            ],
+        });
     },
 );

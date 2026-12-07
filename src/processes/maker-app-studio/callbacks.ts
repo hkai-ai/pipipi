@@ -63,6 +63,16 @@ export type CompileResult =
     | z.infer<typeof compileResult>
     | { status: "UNAVAILABLE" };
 
+const callbackTimeoutMs = 30_000;
+
+function retryDelay(header: string | null, attempt: number) {
+    if (header && /^\d+$/u.test(header)) return Number(header) * 1000;
+    const at = header ? Date.parse(header) : NaN;
+    return Number.isFinite(at)
+        ? Math.max(0, at - Date.now())
+        : 100 * (attempt + 1);
+}
+
 export class StudioCallbackRejected extends Error {}
 
 export class StudioCallbacks {
@@ -99,9 +109,12 @@ export class StudioCallbacks {
             `/maker-studio/turns/${turnIdSchema.parse(turnId)}/${path}`,
             this.origin,
         );
+        const expiresAt = performance.now() + callbackTimeoutMs;
         for (let attempt = 0; attempt < 3; attempt++) {
             signal.throwIfAborted();
-            const deadline = AbortSignal.timeout(10_000);
+            const remaining = Math.ceil(expiresAt - performance.now());
+            if (remaining <= 0) break;
+            const deadline = AbortSignal.timeout(Math.min(10_000, remaining));
             let response: Response | undefined;
             try {
                 response = await this.fetcher(url, {
@@ -121,15 +134,25 @@ export class StudioCallbacks {
                     throw error;
             }
             if (response && !response.ok) {
+                const busy =
+                    path === "assets" &&
+                    response.status === 409 &&
+                    (await response.json().catch(() => null))?.status ===
+                        "retry-later";
                 // 状态码已确定，丢弃错误正文时断线不改变重试决定。
-                void response.body?.cancel().catch(() => {});
-                if ([401, 403, 409].includes(response.status))
+                if (!response.bodyUsed)
+                    void response.body?.cancel().catch(() => {});
+                if (!busy && [401, 403, 409].includes(response.status))
                     throw new StudioCallbackRejected("Studio 回调被拒绝");
-                if (response.status !== 503)
+                if (!busy && response.status !== 503)
                     throw new Error("Studio 回调未成功");
             }
-            if (attempt < 2)
-                await delay(100 * (attempt + 1), undefined, { signal });
+            const wait = retryDelay(
+                response?.headers.get("retry-after") ?? null,
+                attempt,
+            );
+            if (attempt === 2 || wait >= expiresAt - performance.now()) break;
+            await delay(wait, undefined, { signal });
         }
         throw new Error("Studio 回调暂不可用");
     }

@@ -18,13 +18,14 @@ import {
 } from "../../process-runtime/index.js";
 import { loadTemplateImage } from "../template-from-image/image.js";
 import { StudioAssets, type StudioImages } from "./assets.js";
-import { StudioBudget } from "./budget.js";
+import { hardToolCallLimit, StudioBudget } from "./budget.js";
 import { StudioCallbackRejected, type StudioCallbacks } from "./callbacks.js";
 import { StudioProgress } from "./progress.js";
 import { answerSchema, inputSchema, outputSchema } from "./schema.js";
 import { workspaceTools } from "./tools.js";
 import { StudioWorkspace } from "./workspace.js";
 
+const agentTimeoutMs = 540_000;
 const { version: serviceVersion } = createRequire(import.meta.url)(
     "../../../package.json",
 ) as { version: string };
@@ -45,7 +46,7 @@ export function createStudioRegistration(options: {
         outputMaxBytes: 1_048_576,
         activities: ["load_workspace", "load_reference", "answer_question"],
         async execute(input, context) {
-            const deadline = AbortSignal.timeout(540_000);
+            const deadline = AbortSignal.timeout(agentTimeoutMs);
             const turnSignal = AbortSignal.any([context.signal, deadline]);
             let files: ReadonlyMap<string, string>;
             try {
@@ -156,20 +157,20 @@ export function createStudioRegistration(options: {
                                 ...workspaceTools(workspace, progress),
                                 ...(assets ? [assets.tool()] : []),
                             ]),
-                            maxToolCalls: 44,
+                            maxToolCalls: hardToolCallLimit,
                             signal: progress.signal,
                         }),
                 );
                 const answer = answerSchema.safeParse(result.output);
                 progress.signal.throwIfAborted();
-                if (answer.success && !budget.reached) await workspace.finish();
+                if (!answer.success)
+                    throw new AgentExecutionFailure({
+                        stage: "schema",
+                        code: "invalid_schema",
+                    });
+                await workspace.finish();
                 await progress.flush();
                 progress.signal.throwIfAborted();
-                if (!answer.success)
-                    return deliveryFailure(
-                        "AGENT_FAILURE",
-                        "未能生成有效的工作区答复",
-                    );
                 return {
                     reply: answer.data.reply,
                     ...workspace.report(answer.data.notes),
@@ -184,7 +185,7 @@ export function createStudioRegistration(options: {
                                 : {}),
                         },
                         toolCalls: result.toolCalls,
-                        ...(budget.reached
+                        ...(budget.notified
                             ? { budgetStop: "soft" as const }
                             : {}),
                     },

@@ -1,5 +1,9 @@
 /** 在单回合内将工具操作汇成单调递增的中文步骤快照，并串行节流发送。 */
 
+import pino from "pino";
+import { StudioCallbackRejected } from "./callbacks.js";
+
+const logger = pino({ name: "maker-app-studio-progress" });
 const labels = {
     list_files: "查看文件列表",
     read_file: "读取文件",
@@ -69,7 +73,13 @@ export class StudioProgress {
         }
         const snapshot = this.#steps.slice();
         this.#nextAt = performance.now() + 1000;
-        await this.send(++this.#seq, snapshot, this.signal);
+        try {
+            await this.send(++this.#seq, snapshot, this.signal);
+        } catch (error) {
+            this.signal.throwIfAborted();
+            if (error instanceof StudioCallbackRejected) throw error;
+            logger.warn({ seq: this.#seq }, "Studio 进度上报失败");
+        }
         this.#sent = snapshot.length;
     }
 

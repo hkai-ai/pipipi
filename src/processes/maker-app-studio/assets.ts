@@ -3,7 +3,11 @@ import { defineTool } from "@earendil-works/pi-coding-agent";
 import { type Static, Type } from "typebox";
 import type { PiImage } from "../../agent-runtime/session.js";
 import { assertImageBackground } from "../../business-api/image-background.js";
-import type { OpenAIImageGenerationClient } from "../../business-api/openai-image-generation.js";
+import {
+    type GeneratedImage,
+    type OpenAIImageGenerationClient,
+    OpenAIImageGenerationError,
+} from "../../business-api/openai-image-generation.js";
 import {
     createCostLedger,
     recordKnownCost,
@@ -19,14 +23,20 @@ export type StudioImages = Pick<
     "generate" | "edit"
 >;
 
+export type AssetResult =
+    | AssetReceipt
+    | { status: "rejected"; reason: "GENERATION_FAILED" };
+
+const imageModel = "gpt-image-1.5";
+const imageSize = "1024x1024";
 const rendering = {
-    model: "gpt-image-1.5",
-    size: "1024x1024",
+    model: imageModel,
+    size: imageSize,
     quality: "medium",
     background: "transparent",
     outputFormat: "png",
 } as const;
-const unitUsd = 0.04;
+const imageUnitUsd = 0.04;
 
 const asset = Type.Object(
     {
@@ -66,20 +76,40 @@ export class StudioAssets {
         prompt,
         label,
         group,
-    }: Static<typeof asset>): Promise<AssetReceipt> {
+    }: Static<typeof asset>): Promise<AssetResult> {
         const { images, callbacks, turnId, progress } = this.options;
         const request = { ...rendering, prompt, signal: progress.signal };
-        this.modelUsed = rendering.model;
+        let dispatched = false;
+        const onDispatch = () => {
+            dispatched = true;
+            this.modelUsed = rendering.model;
+        };
+        let image: GeneratedImage;
         // 客户端可能记录未知费用。只将实际成图的固定估价记入本次回合。
-        const image = await withCostLedger(createCostLedger(), () =>
-            this.reference
-                ? images.edit({ ...request, image: this.reference })
-                : images.generate(request),
-        ).catch((error: unknown) => {
-            recordUnknownCost();
-            throw error;
-        });
-        recordKnownCost(unitUsd, "estimate");
+        try {
+            image = await withCostLedger(createCostLedger(), () =>
+                this.reference
+                    ? images.edit(
+                          { ...request, image: this.reference },
+                          { onDispatch },
+                      )
+                    : images.generate(request, { onDispatch }),
+            );
+        } catch (error) {
+            const status =
+                error instanceof OpenAIImageGenerationError
+                    ? error.status
+                    : undefined;
+            if (
+                !dispatched ||
+                (status !== undefined && status >= 400 && status < 500)
+            )
+                recordKnownCost(0, "estimate");
+            else recordUnknownCost();
+            progress.signal.throwIfAborted();
+            return { status: "rejected", reason: "GENERATION_FAILED" };
+        }
+        recordKnownCost(imageUnitUsd, "estimate");
         if (
             image.mimeType !== "image/png" ||
             image.bytes.length > 4 * 1024 * 1024
@@ -113,12 +143,12 @@ export class StudioAssets {
             execute: async (_id, { assets }) => {
                 const { progress, budget } = this.options;
                 const signal = progress.signal;
-                const results: AssetReceipt[] = [];
+                const results: AssetResult[] = [];
                 try {
                     for (const request of assets) {
                         signal.throwIfAborted();
-                        if (!budget.canGenerateAsset(unitUsd))
-                            return budget.stop(results);
+                        if (!budget.canGenerateAsset(imageUnitUsd))
+                            return budget.stopAssets(results);
                         const receipt = await this.generate(request);
                         results.push(receipt);
                         if (receipt.status === "accepted") {
@@ -131,7 +161,7 @@ export class StudioAssets {
                         } else {
                             progress.record("generate_assets", "failed");
                             if (receipt.reason === "LIMIT")
-                                return budget.stop(results);
+                                return budget.stopAssets(results);
                         }
                     }
                 } catch {
@@ -139,8 +169,8 @@ export class StudioAssets {
                     progress.close();
                     throw new Error("无法生成或推送 Studio 素材");
                 }
-                if (!budget.canGenerateAsset(unitUsd))
-                    return budget.stop(results);
+                if (!budget.canGenerateAsset(imageUnitUsd))
+                    return budget.stopAssets(results);
                 return {
                     content: [
                         {

@@ -322,7 +322,15 @@ type CallTool = (
 async function editTurn(
     script: (call: CallTool, request: TooledAgentRequest) => Promise<void>,
     compile: (files: Record<string, string>) => unknown,
-    { files = baseFiles as Record<string, string>, maxCompiles = 6 } = {},
+    {
+        files = baseFiles,
+        maxCompiles = 6,
+        output = { reply: "已处理", notes: [] },
+    }: {
+        files?: Record<string, string>;
+        maxCompiles?: number;
+        output?: unknown;
+    } = {},
 ) {
     const fetcher: typeof fetch = async (url, init) => {
         const path = new URL(String(url)).pathname;
@@ -356,7 +364,7 @@ async function editTurn(
                 throw new Error("工具应返回文本");
             return result.content[0].text;
         }, agentRequest);
-        return { output: { reply: "已处理", notes: [] }, toolCalls };
+        return { output, toolCalls };
     });
     return executor.execute({
         ...request,
@@ -448,10 +456,7 @@ it.each([
                 qaReport: {
                     compilePassed: true,
                     rounds,
-                    notes:
-                        discarded && maxCompiles > 1
-                            ? [expect.stringContaining("丢弃")]
-                            : [],
+                    notes: discarded ? [expect.stringContaining("丢弃")] : [],
                 },
             },
         });
@@ -667,14 +672,13 @@ it("调用方额度超过六次时服务端仍在第七次调用前拒绝编译"
     const result = await editTurn(
         async (call) => {
             for (let i = 0; i < 6; i++) await call("compile");
-            expect(JSON.parse(await call("list_files"))).toMatchObject({
-                ok: false,
-                code: "BUDGET_REACHED",
-            });
             expect(JSON.parse(await call("compile"))).toMatchObject({
                 ok: false,
                 code: "BUDGET_REACHED",
             });
+            expect(JSON.parse(await call("list_files"))).toContain(
+                "maker.app.json",
+            );
         },
         compile,
         { maxCompiles: 7 },
@@ -754,17 +758,17 @@ it("允许修改清单标题和新增源码，撤回的编辑不进入补丁", a
         });
 });
 
-it("第 36 次工具调用提示模型收尾，跳过显式编译和自动补编", async () => {
+it("前 36 次工具调用放行，第 37 次提示模型收尾，显式编译受限后仍补编最后修改", async () => {
     const compile = vi.fn(() => ({ status: "OK", bundleHash: "red-bundle" }));
     const result = await editTurn(async (call) => {
         await call("write_file", { path: "src/title.css", content: redTitle });
         await call("compile");
-        for (let i = 3; i < 35; i++) await call("list_files");
+        for (let i = 3; i < 36; i++) await call("list_files");
         expect(
             JSON.parse(
                 await call("write_file", {
                     path: "src/title.css",
-                    content: "未经编译",
+                    content: "最终修改",
                 }),
             ),
         ).toEqual({ ok: true });
@@ -778,13 +782,13 @@ it("第 36 次工具调用提示模型收尾，跳过显式编译和自动补编
         status: "succeeded",
         output: {
             reply: "已处理",
-            evidence: { budgetStop: "soft", toolCalls: 36 },
-            filePatch: { files: { "src/title.css": redTitle } },
+            evidence: { budgetStop: "soft", toolCalls: 37 },
+            filePatch: { files: { "src/title.css": "最终修改" } },
             lastCompiledBundleHash: "red-bundle",
-            qaReport: { rounds: 1 },
+            qaReport: { rounds: 2 },
         },
     });
-    expect(compile).toHaveBeenCalledTimes(1);
+    expect(compile).toHaveBeenCalledTimes(2);
 });
 
 it("接近本轮美元额度时停止外部动作，保留已入账费用", async () => {
@@ -979,7 +983,7 @@ it.each([0, 1])(
             code: "BUDGET_REACHED",
         });
         expect(generate).toHaveBeenCalledTimes(maxNewAssets);
-        expect(budget.reached).toBe(true);
+        expect(budget.notified).toBe(true);
     },
 );
 
@@ -1022,4 +1026,82 @@ it.each([
         error: { code: "AGENT_FAILURE", message: "未能生成有效的工作区答复" },
     });
     expect(compile).toHaveBeenCalledTimes(1);
+});
+
+it("进度 503 重试耗尽后继续交付编译补丁", async () => {
+    let posts = 0;
+    const fetcher: typeof fetch = async (url) => {
+        if (String(url).endsWith("/workspace")) return workspace(baseFiles);
+        if (String(url).endsWith("/compile"))
+            return Response.json({ status: "OK", bundleHash: "red" });
+        posts++;
+        return new Response(null, {
+            status: 503,
+            headers: { "Retry-After": "0" },
+        });
+    };
+    const turn = await setup(fetcher, async ({ tools, signal }) => {
+        const write = tools.find((t) => t.name === "write_file");
+        if (!write) throw new Error("缺少写文件工具");
+        await write.execute(
+            "1",
+            { path: "src/title.css", content: redTitle },
+            signal,
+            undefined,
+            {} as never,
+        );
+        return { output: { reply: "已更新标题", notes: [] }, toolCalls: 1 };
+    }).execute();
+    expect(turn).toMatchObject({
+        status: "succeeded",
+        output: {
+            reply: "已更新标题",
+            lastCompiledBundleHash: "red",
+            filePatch: { files: { "src/title.css": redTitle } },
+        },
+    });
+    expect(posts).toBeGreaterThanOrEqual(3);
+});
+
+it("最终答复字段无效时交付最后一次成功编译的版本", async () => {
+    const result = await editTurn(
+        async (call) => {
+            await call("write_file", {
+                path: "src/title.css",
+                content: redTitle,
+            });
+            await call("compile");
+            await call("write_file", {
+                path: "src/title.css",
+                content: "未编译",
+            });
+        },
+        () => ({ status: "OK", bundleHash: "red" }),
+        { output: { reply: 123 } },
+    );
+    expect(result).toMatchObject({
+        status: "succeeded",
+        output: {
+            reply: "已保留本轮最后一次编译通过的版本。",
+            filePatch: { files: { "src/title.css": redTitle } },
+            lastCompiledBundleHash: "red",
+            qaReport: { rounds: 1 },
+            evidence: { budgetStop: "hard" },
+        },
+    });
+});
+
+it("恰好用满编译次数且未收到预算提示时省略 budgetStop", async () => {
+    const result = await editTurn(
+        async (call) => {
+            await call("compile");
+        },
+        () => ({ status: "OK", bundleHash: "base" }),
+        { maxCompiles: 1 },
+    );
+    expect(result).toMatchObject({
+        status: "succeeded",
+        output: { qaReport: { rounds: 1 } },
+    });
+    expect(result).not.toHaveProperty("output.evidence.budgetStop");
 });
