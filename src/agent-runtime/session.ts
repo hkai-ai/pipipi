@@ -14,11 +14,11 @@ import {
     SettingsManager,
 } from "@earendil-works/pi-coding-agent";
 import type { ModelGateway } from "../model-gateway.js";
-import { AgentExecutionFailure } from "./failure.js";
+import { AgentExecutionFailure, agentExecutionDiagnostic } from "./failure.js";
 import { configureOpenAI, type OpenAIApiMode } from "./pi.js";
 import { createSkillSet, type SkillRef, type SkillSet } from "./skills.js";
 
-import { observePiSession, tracePiAbort } from "./trace.js";
+import { observePiSession, promptPi, tracePiAbort } from "./trace.js";
 
 export type PiSessionFactory = (
     options: CreateAgentSessionOptions,
@@ -48,6 +48,42 @@ export type PiSessionOptions = Readonly<{
      */
     promptCacheKey?: string;
 }>;
+
+/** Process 受控下载、解码后提供的 Base64 图片附件。 */
+export type PiImage = Readonly<{
+    data: string;
+    mimeType: "image/png" | "image/webp";
+}>;
+
+export async function promptSession(
+    session: AgentSession,
+    prompt: string,
+    images?: readonly PiImage[],
+): Promise<void> {
+    if (images?.length && !session.model?.input.includes("image")) {
+        throw new AgentExecutionFailure({
+            stage: "session",
+            code: "configuration",
+        });
+    }
+    await promptPi(session, prompt, {
+        expandPromptTemplates: false,
+        ...(images?.length
+            ? {
+                  images: images.map(({ data, mimeType }) => ({
+                      type: "image" as const,
+                      data,
+                      mimeType,
+                  })),
+              }
+            : {}),
+    }).catch((error: unknown) => {
+        throw new AgentExecutionFailure(
+            agentExecutionDiagnostic(error, "request"),
+            error,
+        );
+    });
+}
 
 /** The Tool surface one request exposes; everything else stays disabled. */
 export type PiSessionToolSurface = Pick<
