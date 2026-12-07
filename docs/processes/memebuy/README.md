@@ -4,6 +4,8 @@
 
 模板编译的模型调用错误复用 [统一诊断](../../process-runtime-design.md#统一诊断与工具选择)，编译、复核与校验活动可以在控制台查看原因；原有合同级诊断和有界修正预算保持不变。 参考图读取归为依赖失败，本地校验的未知程序异常归为内部失败；图片读取公开文案只说明已知失败事实，DNS/Fake-IP 等运维排查不进入公开响应；统一规则见上述诊断文档。
 
+[`maker-app-studio-turn/v1`](maker-app-studio-turn/README.md) 为创作者读取本次 Studio 回合的冻结文件并回答问题。
+
 新增 Memebuy 能力时，先固定产品输入、输出、稳定错误和副作用，再按 [`../README.md`](../README.md#新增或修改-process) 建立准确 Process Registration 与同名文档目录。若多个产品可以原样复用同一契约，将该 Process 放入 [`../common/`](../common/)。
 
 Memebuy 的角色表情任务在创建时确定本站或 Pipipi 执行。v12 新写入关闭时，豆包 Q 版沿现有 v3 路径提交。历史 v6、v8 任务分别沿原绑定调用 v2、v3。开启 v12 后，选中 Pipipi 的新任务调用 v4。任务快照的格式版本由 Memebuy 管理，Pipipi 只接收对应 Process 的创作输入。[角色表情包 API](../../api.md#角色表情包)

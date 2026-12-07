@@ -152,6 +152,8 @@ CRT Runtime Skill 是 `TaiT-tt/tait-crt-interface-skill` 在 commit `972a99bc85f
 
 只读 Installed Skill Catalog 已实现；它管理随应用发布的本地安装事实，不负责取得来源。若后续要把多个外部来源自动化为生产快照，可新增开发期 `Skill Installer`，把 path、Git 或 archive URL 解析为经过验证、带固定 revision 和 digest 的本地快照，再更新代码定义的安装项。Installer 不进入 `/execute` 请求路径；这一开发期 Installer 仍是提案。
 
+Studio 只读问答的本地 v1 候选由 Pipipi 编写，SHA-256 随镜像验证，正式发布前需补齐团队版本来源。[Studio Skill 来源记录](../.pi/skills/maker-app-studio-reader/SOURCE.md)
+
 ## 更新与回滚
 
 所有生产 Runtime Skill 从团队私仓按精确标签同步，操作步骤见[版本管理规则](runtime-skill-versioning.md)。回退使用旧标签准备快照，或恢复已验收的应用制品。

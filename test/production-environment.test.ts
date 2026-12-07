@@ -15,6 +15,8 @@ import {
 
 const baseEnvironment: ProductionEnvironment = Object.freeze({
     CRT_BUSINESS_API_BASE_URL: "https://business.example",
+    MAKER_STUDIO_CALLBACK_BASE_URL: "https://studio.example",
+    MAKER_STUDIO_CALLBACK_SHARED_SECRET: "studio-offline-construction-secret",
 });
 
 /**
