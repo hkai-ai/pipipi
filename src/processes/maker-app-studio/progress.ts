@@ -64,7 +64,6 @@ export class StudioProgress {
 
     async flush() {
         await this.#pending;
-        this.signal.throwIfAborted();
     }
 
     close() {

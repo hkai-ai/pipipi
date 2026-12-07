@@ -1,10 +1,19 @@
+import { defineTool } from "@earendil-works/pi-coding-agent";
+import { Type } from "typebox";
 import { expect, it, vi } from "vitest";
-import type {
-    PiTooledAgent,
-    TooledAgentRequest,
+import {
+    AgentExecutionFailure,
+    AgentJsonSyntaxError,
+} from "../src/agent-runtime/failure.js";
+import {
+    type PiTooledAgent,
+    ToolCallBudgetExceeded,
+    type TooledAgentRequest,
 } from "../src/agent-runtime/tooled.js";
 import { createProcessingApplication } from "../src/api/application.js";
+import { recordKnownCost } from "../src/process-runtime/cost.js";
 import { createProcessExecutor } from "../src/processes/catalog.js";
+import { StudioBudget } from "../src/processes/maker-app-studio/budget.js";
 import { StudioCallbacks } from "../src/processes/maker-app-studio/callbacks.js";
 import { createStudioRegistration } from "../src/processes/maker-app-studio/registration.js";
 
@@ -311,7 +320,7 @@ type CallTool = (
 ) => Promise<string>;
 
 async function editTurn(
-    script: (call: CallTool) => Promise<void>,
+    script: (call: CallTool, request: TooledAgentRequest) => Promise<void>,
     compile: (files: Record<string, string>) => unknown,
     { files = baseFiles as Record<string, string>, maxCompiles = 6 } = {},
 ) {
@@ -330,7 +339,8 @@ async function editTurn(
         const receipt = compile(body.files);
         return receipt instanceof Response ? receipt : Response.json(receipt);
     };
-    const { executor } = setup(fetcher, async ({ tools, signal }) => {
+    const { executor } = setup(fetcher, async (agentRequest) => {
+        const { tools, signal } = agentRequest;
         let toolCalls = 0;
         await script(async (name, args = {}) => {
             const tool = tools.find((t) => t.name === name);
@@ -345,7 +355,7 @@ async function editTurn(
             if (result.content[0]?.type !== "text")
                 throw new Error("工具应返回文本");
             return result.content[0].text;
-        });
+        }, agentRequest);
         return { output: { reply: "已处理", notes: [] }, toolCalls };
     });
     return executor.execute({
@@ -438,7 +448,10 @@ it.each([
                 qaReport: {
                     compilePassed: true,
                     rounds,
-                    notes: discarded ? [expect.stringContaining("丢弃")] : [],
+                    notes:
+                        discarded && maxCompiles > 1
+                            ? [expect.stringContaining("丢弃")]
+                            : [],
                 },
             },
         });
@@ -654,6 +667,10 @@ it("调用方额度超过六次时服务端仍在第七次调用前拒绝编译"
     const result = await editTurn(
         async (call) => {
             for (let i = 0; i < 6; i++) await call("compile");
+            expect(JSON.parse(await call("list_files"))).toMatchObject({
+                ok: false,
+                code: "BUDGET_REACHED",
+            });
             expect(JSON.parse(await call("compile"))).toMatchObject({
                 ok: false,
                 code: "BUDGET_REACHED",
@@ -664,7 +681,7 @@ it("调用方额度超过六次时服务端仍在第七次调用前拒绝编译"
     );
     expect(result).toMatchObject({
         status: "succeeded",
-        output: { qaReport: { rounds: 6 } },
+        output: { qaReport: { rounds: 6 }, evidence: { budgetStop: "soft" } },
     });
     expect(compile).toHaveBeenCalledTimes(6);
 });
@@ -735,4 +752,274 @@ it("允许修改清单标题和新增源码，撤回的编辑不进入补丁", a
                 "src/components/标题.tsx": "export const title = '标题'",
             },
         });
+});
+
+it("第 36 次工具调用提示模型收尾，跳过显式编译和自动补编", async () => {
+    const compile = vi.fn(() => ({ status: "OK", bundleHash: "red-bundle" }));
+    const result = await editTurn(async (call) => {
+        await call("write_file", { path: "src/title.css", content: redTitle });
+        await call("compile");
+        for (let i = 3; i < 35; i++) await call("list_files");
+        expect(
+            JSON.parse(
+                await call("write_file", {
+                    path: "src/title.css",
+                    content: "未经编译",
+                }),
+            ),
+        ).toEqual({ ok: true });
+        expect(JSON.parse(await call("compile"))).toMatchObject({
+            ok: false,
+            code: "BUDGET_REACHED",
+            instruction: expect.stringContaining("停止调用工具"),
+        });
+    }, compile);
+    expect(result).toMatchObject({
+        status: "succeeded",
+        output: {
+            reply: "已处理",
+            evidence: { budgetStop: "soft", toolCalls: 36 },
+            filePatch: { files: { "src/title.css": redTitle } },
+            lastCompiledBundleHash: "red-bundle",
+            qaReport: { rounds: 1 },
+        },
+    });
+    expect(compile).toHaveBeenCalledTimes(1);
+});
+
+it("接近本轮美元额度时停止外部动作，保留已入账费用", async () => {
+    const compile = vi.fn();
+    const result = await editTurn(async (call) => {
+        recordKnownCost(1.79, "provider");
+        expect(JSON.parse(await call("list_files"))).toContain("src/title.css");
+        recordKnownCost(0.01, "provider");
+        expect(JSON.parse(await call("compile"))).toMatchObject({
+            ok: false,
+            code: "BUDGET_REACHED",
+        });
+    }, compile);
+    expect(result).toMatchObject({
+        status: "succeeded",
+        cost: { amount: 1.8, complete: true },
+        output: { evidence: { budgetStop: "soft" }, qaReport: { rounds: 0 } },
+    });
+    expect(compile).not.toHaveBeenCalled();
+});
+
+it("Agent 硬熔断后交付最后编译版本，舍弃其后的写入", async () => {
+    const compile = vi.fn(() => ({ status: "OK", bundleHash: "red-bundle" }));
+    const result = await editTurn(async (call, { maxToolCalls }) => {
+        expect(maxToolCalls).toBe(44);
+        await call("write_file", { path: "src/title.css", content: redTitle });
+        await call("compile");
+        await call("write_file", {
+            path: "src/title.css",
+            content: "后续写入",
+        });
+        for (let i = 3; i < maxToolCalls; i++) await call("list_files");
+        // 下一次调用由 Pi 的硬熔断拦截，不会进入 Process 工具。
+        throw new ToolCallBudgetExceeded();
+    }, compile);
+    expect(result).toMatchObject({
+        status: "succeeded",
+        output: {
+            reply: "已保留本轮最后一次编译通过的版本。",
+            filePatch: { files: { "src/title.css": redTitle } },
+            lastCompiledBundleHash: "red-bundle",
+            evidence: { budgetStop: "hard", toolCalls: 45 },
+            qaReport: { rounds: 1, notes: [expect.stringContaining("丢弃")] },
+        },
+    });
+    expect(compile).toHaveBeenCalledTimes(1);
+});
+
+it.each([
+    new AgentJsonSyntaxError("模型私有原文"),
+    new AgentExecutionFailure({ stage: "request", code: "connection" }),
+])("Agent 返回 $name 时沿用最后一次成功编译的版本", async (error) => {
+    const compile = vi.fn((files: Record<string, string>) => ({
+        status: "OK",
+        bundleHash: files["src/title.css"] === redTitle ? "red" : "base",
+    }));
+    const result = await editTurn(async (call) => {
+        await call("compile");
+        await call("write_file", { path: "src/title.css", content: redTitle });
+        await call("compile");
+        await call("write_file", { path: "src/title.css", content: "未编译" });
+        throw error;
+    }, compile);
+    expect(result).toMatchObject({
+        status: "succeeded",
+        output: {
+            reply: "已保留本轮最后一次编译通过的版本。",
+            filePatch: { files: { "src/title.css": redTitle } },
+            lastCompiledBundleHash: "red",
+            evidence: { budgetStop: "hard", toolCalls: 4 },
+            qaReport: { rounds: 2 },
+        },
+    });
+    expect(compile).toHaveBeenCalledTimes(2);
+});
+
+it.each([
+    { compiled: true, unwindMs: 0 },
+    { compiled: false, unwindMs: 0 },
+    { compiled: true, unwindMs: 70_000 },
+])(
+    "540 秒自停先于外层超时，已编译=$compiled，Agent 清理耗时 $unwindMs",
+    async ({ compiled, unwindMs }) => {
+        vi.useFakeTimers();
+        const timeout = vi
+            .spyOn(AbortSignal, "timeout")
+            .mockImplementation((ms) => {
+                const controller = new AbortController();
+                setTimeout(
+                    () =>
+                        controller.abort(
+                            new DOMException("超时", "TimeoutError"),
+                        ),
+                    ms,
+                );
+                return controller.signal;
+            });
+        try {
+            let aborted = false;
+            const turn = editTurn(
+                async (call, { signal }) => {
+                    if (compiled) {
+                        await call("write_file", {
+                            path: "src/title.css",
+                            content: redTitle,
+                        });
+                        await call("compile");
+                    }
+                    await new Promise<never>((_, reject) =>
+                        signal.addEventListener(
+                            "abort",
+                            () => {
+                                aborted = true;
+                                setTimeout(
+                                    () =>
+                                        reject(
+                                            new AgentExecutionFailure({
+                                                stage: "request",
+                                                code: "cancelled",
+                                            }),
+                                        ),
+                                    unwindMs,
+                                );
+                            },
+                            { once: true },
+                        ),
+                    );
+                },
+                () => ({ status: "OK", bundleHash: "red" }),
+            );
+            await vi.advanceTimersByTimeAsync(539_999);
+            expect(aborted).toBe(false);
+            await vi.advanceTimersByTimeAsync(1);
+            expect(aborted).toBe(true);
+            await vi.advanceTimersByTimeAsync(60_000);
+            expect(await turn).toMatchObject(
+                compiled
+                    ? {
+                          status: "succeeded",
+                          output: {
+                              reply: "已保留本轮最后一次编译通过的版本。",
+                              filePatch: {
+                                  files: { "src/title.css": redTitle },
+                              },
+                              lastCompiledBundleHash: "red",
+                              evidence: { budgetStop: "hard" },
+                          },
+                      }
+                    : { status: "failed", error: { code: "AGENT_FAILURE" } },
+            );
+        } finally {
+            timeout.mockRestore();
+            vi.useRealTimers();
+        }
+    },
+);
+
+it.each([0, 1])(
+    "素材额度为 %s 时，包装层按采纳数停止生成",
+    async (maxNewAssets) => {
+        const budget = new StudioBudget(() => false, {
+            maxUsdCents: 200,
+            maxNewAssets,
+        });
+        const generate = vi.fn(async () => {
+            budget.recordAcceptedAsset();
+            return {
+                content: [{ type: "text" as const, text: "已采纳" }],
+                details: {},
+            };
+        });
+        const [tool] = budget.wrap([
+            defineTool({
+                name: "generate_assets",
+                label: "生成素材",
+                description: "生成单张素材",
+                parameters: Type.Object({}),
+                execute: generate,
+            }),
+        ]);
+        const call = () =>
+            tool.execute("1", {}, undefined, undefined, {} as never);
+        if (maxNewAssets > 0)
+            expect((await call()).content).toEqual([
+                { type: "text", text: "已采纳" },
+            ]);
+        const [message] = (await call()).content;
+        expect(
+            message.type === "text" && JSON.parse(message.text),
+        ).toMatchObject({
+            ok: false,
+            code: "BUDGET_REACHED",
+        });
+        expect(generate).toHaveBeenCalledTimes(maxNewAssets);
+        expect(budget.reached).toBe(true);
+    },
+);
+
+it("Agent 异常收尾时仍须处理待发送的编译进度回执", async () => {
+    let posts = 0;
+    const fetcher: typeof fetch = async (url) => {
+        if (String(url).endsWith("/workspace")) return workspace(baseFiles);
+        if (String(url).endsWith("/compile"))
+            return Response.json({ status: "OK", bundleHash: "red" });
+        return new Response(null, { status: ++posts === 1 ? 204 : 409 });
+    };
+    const result = await setup(fetcher, async ({ tools, signal }) => {
+        for (const name of ["list_files", "compile"]) {
+            const tool = tools.find((entry) => entry.name === name);
+            if (!tool) throw new Error("缺少工具");
+            await tool.execute(name, {}, signal, undefined, {} as never);
+        }
+        throw new AgentJsonSyntaxError("模型私有原文");
+    }).execute();
+    expect(result).toMatchObject({
+        status: "failed",
+        error: { code: "DEPENDENCY_FAILURE" },
+    });
+    expect(posts).toBe(2);
+});
+
+it.each([
+    new ToolCallBudgetExceeded(),
+    new AgentJsonSyntaxError("模型私有原文"),
+    new AgentExecutionFailure({ stage: "request", code: "cancelled" }),
+])("只有失败编译时，$name 返回受控失败且不补编", async (error) => {
+    const compile = vi.fn(() => ({ status: "FAILED", diagnostics: [] }));
+    const result = await editTurn(async (call) => {
+        await call("write_file", { path: "src/title.css", content: redTitle });
+        await call("compile");
+        throw error;
+    }, compile);
+    expect(result).toMatchObject({
+        status: "failed",
+        error: { code: "AGENT_FAILURE", message: "未能生成有效的工作区答复" },
+    });
+    expect(compile).toHaveBeenCalledTimes(1);
 });

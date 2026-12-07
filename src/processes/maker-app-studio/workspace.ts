@@ -87,13 +87,11 @@ export class StudioWorkspace {
             : { ok: false, message: "文件不存在" };
     }
 
+    get compileLimitReached() {
+        return this.rounds >= this.maxCompiles;
+    }
+
     async compile() {
-        if (this.rounds >= this.maxCompiles)
-            return {
-                ok: false,
-                code: "BUDGET_REACHED",
-                instruction: "编译额度已用完，请结束本轮并返回答复。",
-            } as const;
         const files = new Map(this.files);
         this.rounds++;
         const result = await this.compileFiles(Object.fromEntries(files));
@@ -110,8 +108,7 @@ export class StudioWorkspace {
     }
 
     async finish() {
-        if (this.rounds < this.maxCompiles && this.hasPendingChanges())
-            await this.compile();
+        if (this.hasPendingChanges()) await this.compile();
     }
 
     private compiledPatch() {

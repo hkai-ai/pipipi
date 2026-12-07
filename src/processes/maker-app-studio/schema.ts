@@ -69,5 +69,6 @@ export const outputSchema = z.strictObject({
         skillVersion: z.string().min(1),
         modelsUsed: z.strictObject({ agent: z.array(z.string()).optional() }),
         toolCalls: z.int().nonnegative(),
+        budgetStop: z.enum(["soft", "hard"]).optional(),
     }),
 });
