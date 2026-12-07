@@ -1,5 +1,5 @@
-# Studio 文字问答规则来源
+# Studio 回合规则来源
 
-本快照由 Pipipi 根据 Maker Studio 首轮只读问答契约编写。目录仅含问答规则与本来源记录，无第三方素材、脚本或网络依赖。生产装配将工具限定为列举和读取本回合文件。
+本快照由 Pipipi 按 Maker Studio 回合契约编写，覆盖工作区问答、素材采用和预算收尾。目录仅含说明文件，工具权限由生产装配决定。
 
-本地 v1 候选由 skill-lock.json 固定正文 SHA-256。正式发布前需在团队 Skills 仓库登记同一内容并记录标签对应的 commit 和 tree。
+本地 v3 候选由 skill-lock.json 固定正文 SHA-256。正式发布前需在团队 Skills 仓库登记同一内容并记录标签对应的 commit 和 tree。

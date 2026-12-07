@@ -171,7 +171,7 @@ npm run accept:news-image-business
 
 ## Maker Studio 文字回合
 
-在仓库根目录运行 `npm test -- test/maker-app-studio.test.ts`，脚本化 Agent 通过假回调读取基线文件并报告步骤。测试覆盖 UTF-8 字节边界、回调失败与重试，以及最终答复的来源。[Studio 回合与真实验收条件](processes/memebuy/maker-app-studio-turn/README.md)
+在仓库根目录运行 `npm test -- test/maker-app-studio*.test.ts`，脚本化 Agent 通过假回调读取基线文件并报告步骤。素材用例通过本地代理响应与 Memebuy 回执验证图片快检、同键重推、单张估价与预算收尾。问答用例覆盖 UTF-8 字节边界及最终答复来源。[Studio 回合与真实验收条件](processes/memebuy/maker-app-studio-turn/README.md)
 
 ## 组合任务 Process
 

@@ -1,7 +1,16 @@
 /** 在单回合内将工具操作汇成单调递增的中文步骤快照，并串行节流发送。 */
 
-const labels = { list_files: "查看文件列表", read_file: "读取文件" };
-export type Step = { key: string; label: string; status: "done" | "failed" };
+const labels = {
+    list_files: "查看文件列表",
+    read_file: "读取文件",
+    generate_assets: "生成素材",
+};
+export type Step = {
+    key: string;
+    label: string;
+    status: "done" | "failed";
+    assetIds?: string[];
+};
 
 export class StudioProgress {
     readonly #steps: Step[] = [];
@@ -24,12 +33,17 @@ export class StudioProgress {
         this.signal = AbortSignal.any([signal, this.#stop.signal]);
     }
 
-    record(tool: keyof typeof labels, status: Step["status"]) {
+    record(
+        tool: keyof typeof labels,
+        status: Step["status"],
+        assetId?: string,
+    ) {
         this.signal.throwIfAborted();
         this.#steps.push({
             key: `${tool}-${this.#steps.length + 1}`,
             label: labels[tool],
             status,
+            ...(assetId ? { assetIds: [assetId] } : {}),
         });
         // 等待中的多次操作共享下一份全量快照，模型读取内存文件无需等限速窗口。
         const send = this.#pending
