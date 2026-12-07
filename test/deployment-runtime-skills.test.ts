@@ -91,7 +91,7 @@ describe("production Runtime Skill bindings", () => {
         ).toEqual([
             expect.objectContaining({
                 name: "maker-app-studio-reader",
-                version: "v3",
+                version: "v4",
             }),
         ]);
         const installed = new Set(

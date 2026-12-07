@@ -46,7 +46,13 @@ function setup(fetcher: typeof fetch, run: PiTooledAgent["run"] = answer) {
 }
 async function answer({ tools, prompt, signal }: TooledAgentRequest) {
     expect(prompt).toContain("这个应用有哪些文件");
-    expect(tools.map((t) => t.name)).toEqual(["list_files", "read_file"]);
+    expect(tools.map((t) => t.name)).toEqual([
+        "list_files",
+        "read_file",
+        "write_file",
+        "delete_file",
+        "compile",
+    ]);
     const [list, read] = tools;
     if (!list || !read) throw new Error("缺少工具");
     const listed = await list.execute("1", {}, signal, undefined, {} as never);
@@ -291,4 +297,442 @@ it("已收到 409 后即使丢弃正文时断线也不重试", async () => {
         error: { code: "DEPENDENCY_FAILURE" },
     });
     expect(fetcher).toHaveBeenCalledTimes(1);
+});
+
+const manifest = JSON.stringify({ slug: "demo", vendorVersion: "v1.1.0" });
+const baseFiles = {
+    "maker.app.json": manifest,
+    "src/title.css": "h1 { color: blue }",
+};
+const redTitle = "h1 { color: red }";
+type CallTool = (
+    name: string,
+    args?: Record<string, unknown>,
+) => Promise<string>;
+
+async function editTurn(
+    script: (call: CallTool) => Promise<void>,
+    compile: (files: Record<string, string>) => unknown,
+    { files = baseFiles as Record<string, string>, maxCompiles = 6 } = {},
+) {
+    const fetcher: typeof fetch = async (url, init) => {
+        const path = new URL(String(url)).pathname;
+        if (path.endsWith("/workspace")) return workspace(files);
+        if (path.endsWith("/progress"))
+            return new Response(null, { status: 204 });
+        expect(path).toBe(`/maker-studio/turns/${turnId}/compile`);
+        expect(init?.method).toBe("POST");
+        expect(new Headers(init?.headers).get("authorization")).toBe(
+            `Bearer ${secret}`,
+        );
+        const body = JSON.parse(String(init?.body));
+        expect(body.publishPreview).toBe(false);
+        const receipt = compile(body.files);
+        return receipt instanceof Response ? receipt : Response.json(receipt);
+    };
+    const { executor } = setup(fetcher, async ({ tools, signal }) => {
+        let toolCalls = 0;
+        await script(async (name, args = {}) => {
+            const tool = tools.find((t) => t.name === name);
+            if (!tool) throw new Error(`缺少工具 ${name}`);
+            const result = await tool.execute(
+                String(++toolCalls),
+                args,
+                signal,
+                undefined,
+                {} as never,
+            );
+            if (result.content[0]?.type !== "text")
+                throw new Error("工具应返回文本");
+            return result.content[0].text;
+        });
+        return { output: { reply: "已处理", notes: [] }, toolCalls };
+    });
+    return executor.execute({
+        ...request,
+        input: {
+            ...request.input,
+            message: "把标题改成红色",
+            limits: { ...request.input.limits, maxCompiles },
+        },
+    });
+}
+
+it("把标题改成红色时只交付修改的样式和同一编译的哈希", async () => {
+    const compile = vi.fn(() => ({ status: "OK", bundleHash: "red-bundle" }));
+    const result = await editTurn(async (call) => {
+        await call("write_file", { path: "src/title.css", content: redTitle });
+        await call("compile");
+    }, compile);
+    expect(result).toMatchObject({
+        status: "succeeded",
+        output: {
+            filePatch: { files: { "src/title.css": redTitle } },
+            lastCompiledBundleHash: "red-bundle",
+            qaReport: { compilePassed: true, rounds: 1, notes: [] },
+        },
+    });
+    if (result.status === "succeeded")
+        expect(result.output).toHaveProperty("filePatch", {
+            files: { "src/title.css": redTitle },
+        });
+    expect(compile.mock.calls).toEqual([
+        [{ ...baseFiles, "src/title.css": redTitle }],
+    ]);
+});
+
+it.each([
+    {
+        maxCompiles: 1,
+        finalStatus: "OK",
+        expectedHash: "red-bundle",
+        rounds: 1,
+    },
+    {
+        maxCompiles: 2,
+        finalStatus: "DIAGNOSTICS_FAILED",
+        expectedHash: "red-bundle",
+        rounds: 2,
+    },
+    {
+        maxCompiles: 2,
+        finalStatus: "OK",
+        expectedHash: "last-bundle",
+        rounds: 2,
+    },
+])(
+    "末次写入按剩余编译额度交付对应快照 $maxCompiles / $finalStatus",
+    async ({ maxCompiles, finalStatus, expectedHash, rounds }) => {
+        const compile = vi.fn((files: Record<string, string>) => {
+            if (files["src/title.css"] === redTitle)
+                return { status: "OK", bundleHash: "red-bundle" };
+            return finalStatus === "OK"
+                ? { status: "OK", bundleHash: "last-bundle" }
+                : { status: finalStatus, diagnostics: [] };
+        });
+        const result = await editTurn(
+            async (call) => {
+                await call("write_file", {
+                    path: "src/title.css",
+                    content: redTitle,
+                });
+                await call("compile");
+                await call("write_file", {
+                    path: "src/title.css",
+                    content: "最后修改",
+                });
+            },
+            compile,
+            { maxCompiles },
+        );
+        const discarded = expectedHash === "red-bundle";
+        expect(result).toMatchObject({
+            status: "succeeded",
+            output: {
+                filePatch: {
+                    files: {
+                        "src/title.css": discarded ? redTitle : "最后修改",
+                    },
+                },
+                lastCompiledBundleHash: expectedHash,
+                qaReport: {
+                    compilePassed: true,
+                    rounds,
+                    notes: discarded ? [expect.stringContaining("丢弃")] : [],
+                },
+            },
+        });
+        expect(compile).toHaveBeenCalledTimes(rounds);
+    },
+);
+
+it("删除旧文件后按路径排序交付，仅删除的补丁也带编译哈希", async () => {
+    const result = await editTurn(
+        async (call) => {
+            await call("delete_file", { path: "src/z.ts" });
+            await call("delete_file", { path: "src/a.ts" });
+        },
+        () => ({ status: "OK", bundleHash: "removed-bundle" }),
+        {
+            files: { ...baseFiles, "src/z.ts": "", "src/a.ts": "" },
+        },
+    );
+    expect(result).toMatchObject({
+        status: "succeeded",
+        output: {
+            filePatch: { files: {}, deleteFiles: ["src/a.ts", "src/z.ts"] },
+            lastCompiledBundleHash: "removed-bundle",
+            qaReport: { rounds: 1 },
+        },
+    });
+});
+
+it("编辑工具拒绝越界路径和受保护的清单修改，拒绝后保留原文件", async () => {
+    const compile = vi.fn();
+    const result = await editTurn(async (call) => {
+        for (const path of [
+            "../title.ts",
+            "/src/title.ts",
+            "src/../title.ts",
+            "src//title.ts",
+            "src\\title.ts",
+            ".git/config",
+            "package.json",
+            "src/tool.sh",
+        ]) {
+            expect(
+                JSON.parse(await call("write_file", { path, content: "无效" })),
+            ).toMatchObject({ ok: false });
+            expect(
+                JSON.parse(await call("delete_file", { path })),
+            ).toMatchObject({ ok: false });
+        }
+        expect(
+            JSON.parse(await call("delete_file", { path: "maker.app.json" })),
+        ).toMatchObject({ ok: false });
+        for (const content of [
+            "{",
+            "{}",
+            JSON.stringify({ slug: "other", vendorVersion: "v1.1.0" }),
+            JSON.stringify({ slug: "demo", vendorVersion: "v2" }),
+        ]) {
+            expect(
+                JSON.parse(
+                    await call("write_file", {
+                        path: "maker.app.json",
+                        content,
+                    }),
+                ),
+            ).toMatchObject({ ok: false });
+        }
+        expect(await call("read_file", { path: "maker.app.json" })).toBe(
+            manifest,
+        );
+    }, compile);
+    expect(result).toMatchObject({
+        status: "succeeded",
+        output: { qaReport: { rounds: 0, notes: [] } },
+    });
+    expect(compile).not.toHaveBeenCalled();
+});
+
+it.each([
+    {
+        label: "第 33 个文件",
+        files: Object.fromEntries(
+            Array.from({ length: 32 }, (_, i) => [`src/${i}.ts`, ""]),
+        ),
+        path: "src/new.ts",
+        content: "",
+    },
+    {
+        label: "单文件 UTF-8 字节",
+        files: { "src/title.css": "原样" },
+        path: "src/title.css",
+        content: "红".repeat(43_691),
+    },
+    {
+        label: "合计超过 512 KiB",
+        files: Object.fromEntries(
+            Array.from({ length: 4 }, (_, i) => [
+                `src/${i}.ts`,
+                "a".repeat(128 * 1024),
+            ]),
+        ),
+        path: "src/new.ts",
+        content: "红",
+    },
+])("拒绝超限写入并保持基线：$label", async ({ files, path, content }) => {
+    const compile = vi.fn();
+    const result = await editTurn(
+        async (call) => {
+            expect(
+                JSON.parse(await call("write_file", { path, content })),
+            ).toMatchObject({ ok: false });
+        },
+        compile,
+        { files },
+    );
+    expect(result).toMatchObject({
+        status: "succeeded",
+        output: { qaReport: { rounds: 0, notes: [] } },
+    });
+    expect(compile).not.toHaveBeenCalled();
+});
+
+it.each([401, 409])(
+    "编译回调 %s 后即使模型仍给出答复也结束整轮",
+    async (status) => {
+        const compile = vi.fn(() => new Response("内部响应正文", { status }));
+        const result = await editTurn(async (call) => {
+            await call("write_file", {
+                path: "src/title.css",
+                content: redTitle,
+            });
+            try {
+                await call("compile");
+            } catch {
+                /* Pi 可将工具异常作为模型输入并继续。 */
+            }
+        }, compile);
+        expect(result).toMatchObject({
+            status: "failed",
+            error: {
+                code: "DEPENDENCY_FAILURE",
+                message: "无法编译 Studio 工作区",
+            },
+        });
+        expect(compile).toHaveBeenCalledTimes(1);
+    },
+);
+
+it("末次显式编译返回诊断后自动补编一次，仍失败就交付上次通过的版本", async () => {
+    const diagnostic = {
+        file: "src/title.css",
+        line: 1,
+        column: 1,
+        code: "CSS_SYNTAX",
+        message: "样式语法错误",
+    };
+    const compile = vi.fn((files: Record<string, string>) =>
+        files["src/title.css"] === redTitle
+            ? { status: "OK", bundleHash: "red-bundle" }
+            : { status: "DIAGNOSTICS_FAILED", diagnostics: [diagnostic] },
+    );
+    const result = await editTurn(async (call) => {
+        await call("write_file", { path: "src/title.css", content: redTitle });
+        await call("compile");
+        await call("write_file", { path: "src/title.css", content: "坏样式" });
+        expect(JSON.parse(await call("compile"))).toEqual({
+            status: "DIAGNOSTICS_FAILED",
+            diagnostics: [diagnostic],
+        });
+    }, compile);
+    expect(result).toMatchObject({
+        status: "succeeded",
+        output: {
+            filePatch: { files: { "src/title.css": redTitle } },
+            lastCompiledBundleHash: "red-bundle",
+            qaReport: {
+                compilePassed: true,
+                rounds: 3,
+                notes: [expect.stringContaining("丢弃")],
+            },
+        },
+    });
+    expect(compile).toHaveBeenCalledTimes(3);
+});
+
+it("没有编译通过的版本时保留答复和说明，省略补丁与哈希", async () => {
+    const result = await editTurn(
+        async (call) => {
+            await call("write_file", {
+                path: "src/title.css",
+                content: redTitle,
+            });
+        },
+        () => ({ status: "RATE_LIMITED", retryAfterSeconds: 3 }),
+    );
+    expect(result).toMatchObject({
+        status: "succeeded",
+        output: {
+            qaReport: {
+                compilePassed: false,
+                rounds: 1,
+                notes: [expect.stringContaining("丢弃")],
+            },
+        },
+    });
+    if (result.status === "succeeded") {
+        expect(result.output).not.toHaveProperty("filePatch");
+        expect(result.output).not.toHaveProperty("lastCompiledBundleHash");
+    }
+});
+
+it("调用方额度超过六次时服务端仍在第七次调用前拒绝编译", async () => {
+    const compile = vi.fn(() => ({ status: "OK", bundleHash: "base-bundle" }));
+    const result = await editTurn(
+        async (call) => {
+            for (let i = 0; i < 6; i++) await call("compile");
+            expect(JSON.parse(await call("compile"))).toMatchObject({
+                ok: false,
+                code: "BUDGET_REACHED",
+            });
+        },
+        compile,
+        { maxCompiles: 7 },
+    );
+    expect(result).toMatchObject({
+        status: "succeeded",
+        output: { qaReport: { rounds: 6 } },
+    });
+    expect(compile).toHaveBeenCalledTimes(6);
+});
+
+it("补编服务发生故障时交付上次成功快照", async () => {
+    const result = await editTurn(
+        async (call) => {
+            await call("write_file", {
+                path: "src/title.css",
+                content: redTitle,
+            });
+            await call("compile");
+            await call("write_file", {
+                path: "src/title.css",
+                content: "新样式",
+            });
+        },
+        (files) =>
+            files["src/title.css"] === redTitle
+                ? { status: "OK", bundleHash: "red-bundle" }
+                : new Response(null, { status: 500 }),
+    );
+    expect(result).toMatchObject({
+        status: "succeeded",
+        output: {
+            filePatch: { files: { "src/title.css": redTitle } },
+            lastCompiledBundleHash: "red-bundle",
+            qaReport: { rounds: 2, notes: [expect.stringContaining("丢弃")] },
+        },
+    });
+});
+
+it("允许修改清单标题和新增源码，撤回的编辑不进入补丁", async () => {
+    const updatedManifest = JSON.stringify({
+        slug: "demo",
+        vendorVersion: "v1.1.0",
+        title: "新标题",
+    });
+    const result = await editTurn(
+        async (call) => {
+            await call("write_file", {
+                path: "maker.app.json",
+                content: updatedManifest,
+            });
+            await call("write_file", {
+                path: "src/components/标题.tsx",
+                content: "export const title = '标题'",
+            });
+            await call("write_file", {
+                path: "src/title.css",
+                content: redTitle,
+            });
+            await call("write_file", {
+                path: "src/title.css",
+                content: baseFiles["src/title.css"],
+            });
+        },
+        () => ({ status: "OK", bundleHash: "manifest-bundle" }),
+    );
+    expect(result).toMatchObject({
+        status: "succeeded",
+        output: { lastCompiledBundleHash: "manifest-bundle" },
+    });
+    if (result.status === "succeeded")
+        expect(result.output).toHaveProperty("filePatch", {
+            files: {
+                "maker.app.json": updatedManifest,
+                "src/components/标题.tsx": "export const title = '标题'",
+            },
+        });
 });

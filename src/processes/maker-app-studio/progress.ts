@@ -3,6 +3,9 @@
 const labels = {
     list_files: "查看文件列表",
     read_file: "读取文件",
+    write_file: "写入文件",
+    delete_file: "删除文件",
+    compile: "编译工作区",
     generate_assets: "生成素材",
 };
 export type Step = {

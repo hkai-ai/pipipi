@@ -1,4 +1,4 @@
-/** 装配 Studio 回合的工作区、素材工具和服务端执行证据。 */
+/** 装配 Studio 素材生成与工作区编辑，交付答复、编译补丁和执行证据。 */
 import { createRequire } from "node:module";
 import {
     AgentExecutionFailure,
@@ -8,7 +8,6 @@ import type { PiImage } from "../../agent-runtime/session.js";
 import {
     type PiTooledAgent,
     ToolCallBudgetExceeded,
-    type TooledAgentResult,
 } from "../../agent-runtime/tooled.js";
 import {
     defineProcessRegistration,
@@ -17,10 +16,11 @@ import {
 } from "../../process-runtime/index.js";
 import { loadTemplateImage } from "../template-from-image/image.js";
 import { StudioAssets, type StudioImages } from "./assets.js";
-import type { StudioCallbacks } from "./callbacks.js";
+import { StudioCallbackRejected, type StudioCallbacks } from "./callbacks.js";
 import { StudioProgress } from "./progress.js";
 import { answerSchema, inputSchema, outputSchema } from "./schema.js";
 import { workspaceTools } from "./tools.js";
+import { StudioWorkspace } from "./workspace.js";
 
 const { version: serviceVersion } = createRequire(import.meta.url)(
     "../../../package.json",
@@ -73,8 +73,9 @@ export function createStudioRegistration(options: {
                     );
                 }
             }
+            const compileStop = new AbortController();
             const progress = new StudioProgress(
-                context.signal,
+                AbortSignal.any([context.signal, compileStop.signal]),
                 (seq, steps, signal) =>
                     options.callbacks.progress(
                         input.turnId,
@@ -93,38 +94,87 @@ export function createStudioRegistration(options: {
                     limits: input.limits,
                     reference,
                 });
-            let result: TooledAgentResult;
-            let answer: { reply: string; notes: string[] };
+            const workspace = new StudioWorkspace(
+                files,
+                input.app.slug,
+                Math.min(6, input.limits.maxCompiles),
+                async (sources) => {
+                    try {
+                        const compiled = await options.callbacks.compile(
+                            input.turnId,
+                            sources,
+                            progress.signal,
+                        );
+                        progress.record(
+                            "compile",
+                            compiled.status === "OK" ? "done" : "failed",
+                        );
+                        return compiled;
+                    } catch (error) {
+                        if (error instanceof StudioCallbackRejected)
+                            compileStop.abort();
+                        throw error;
+                    }
+                },
+            );
             try {
-                result = await context.runActivity("answer_question", () =>
-                    options.agent.run({
-                        prompt: JSON.stringify({
-                            app: input.app,
-                            history: input.history,
-                            message: input.message,
+                const result = await context.runActivity(
+                    "answer_question",
+                    () =>
+                        options.agent.run({
+                            prompt: JSON.stringify({
+                                app: input.app,
+                                history: input.history,
+                                message: input.message,
+                            }),
+                            ...(reference ? { images: [reference] } : {}),
+                            tools: [
+                                ...workspaceTools(workspace, progress),
+                                ...(assets ? [assets.tool()] : []),
+                            ],
+                            maxToolCalls: 44,
+                            signal: progress.signal,
                         }),
-                        ...(reference ? { images: [reference] } : {}),
-                        tools: [
-                            ...workspaceTools(files, progress),
-                            ...(assets ? [assets.tool()] : []),
-                        ],
-                        maxToolCalls: 44,
-                        signal: progress.signal,
-                    }),
                 );
+                const answer = answerSchema.safeParse(result.output);
+                progress.signal.throwIfAborted();
+                if (answer.success) await workspace.finish();
                 await progress.flush();
-                const parsed = answerSchema.safeParse(result.output);
-                if (!parsed.success)
+                if (!answer.success)
                     throw new AgentExecutionFailure({
                         stage: "request",
                         code: "invalid_contract",
                     });
-                answer = parsed.data;
+                return {
+                    reply: answer.data.reply,
+                    ...workspace.report(answer.data.notes),
+                    evidence: {
+                        serviceVersion,
+                        skillVersion: options.skillVersion,
+                        modelsUsed: {
+                            ...(result.modelId
+                                ? { agent: [result.modelId] }
+                                : {}),
+                            ...(assets?.modelUsed
+                                ? { image: [assets.modelUsed] }
+                                : {}),
+                        },
+                        ...(assets?.budgetStop
+                            ? { budgetStop: "soft" as const }
+                            : {}),
+                        toolCalls: result.toolCalls,
+                    },
+                };
             } catch (error) {
                 if (assets?.modelUsed)
                     return failProcess(
                         "DEPENDENCY_FAILURE_AFTER_COMMIT",
                         "素材生成可能已计费，本回合未能交付",
+                    );
+                if (compileStop.signal.aborted)
+                    return failProcess(
+                        "DEPENDENCY_FAILURE",
+                        "无法编译 Studio 工作区",
                     );
                 if (progress.failed)
                     return failProcess(
@@ -144,28 +194,6 @@ export function createStudioRegistration(options: {
             } finally {
                 progress.close();
             }
-            return {
-                reply: answer.reply,
-                qaReport: {
-                    compilePassed: false,
-                    rounds: 0,
-                    notes: answer.notes,
-                },
-                evidence: {
-                    serviceVersion,
-                    skillVersion: options.skillVersion,
-                    modelsUsed: {
-                        ...(result.modelId ? { agent: [result.modelId] } : {}),
-                        ...(assets?.modelUsed
-                            ? { image: [assets.modelUsed] }
-                            : {}),
-                    },
-                    ...(assets?.budgetStop
-                        ? { budgetStop: "soft" as const }
-                        : {}),
-                    toolCalls: result.toolCalls,
-                },
-            };
         },
     });
 }

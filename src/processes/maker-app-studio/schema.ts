@@ -1,4 +1,4 @@
-/** 定义 Maker Studio 创作回合的元数据、模型答复与正式输出契约。 */
+/** 定义 Maker Studio 回合的元数据、模型答复和含编译补丁的正式输出契约。 */
 import { z } from "zod";
 
 export const turnIdSchema = z.string().regex(/^c[a-z0-9]{24}$/u);
@@ -52,6 +52,13 @@ export const answerSchema = z.strictObject({
 
 export const outputSchema = z.strictObject({
     reply: answerSchema.shape.reply,
+    filePatch: z
+        .strictObject({
+            files: z.record(z.string(), z.string()),
+            deleteFiles: z.array(z.string()).optional(),
+        })
+        .optional(),
+    lastCompiledBundleHash: z.string().min(1).optional(),
     qaReport: z.strictObject({
         compilePassed: z.boolean(),
         rounds: z.int().nonnegative(),

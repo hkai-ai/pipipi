@@ -1,19 +1,22 @@
-# Maker Studio 工作区问答与素材生成
+# Maker Studio 工作区问答、编辑与素材生成
 
-`maker-app-studio-turn/v1` 根据冻结的工作区回答创作者问题，按需生成透明素材并逐张推送到所属回合。调用方提交回合元数据，运行结束后释放文件和参考图。[公开 API](../../../api.md#maker-studio-工作区问答)
+`maker-app-studio-turn/v1` 从本回合的冻结文件回答问题或修改代码。创作者可提供风格参考图，按需生成的透明素材逐张推送到本回合。文件仅在内存中编辑，Memebuy 负责最终应用补丁。[Studio API](../../../api.md#maker-studio-工作区问答与编辑)
 
 ## 执行与步骤
 
 1. 使用服务端配置的源站和 Bearer 密钥请求 `GET /maker-studio/turns/{turnId}/workspace`。路径接受 25 位小写 CUID。基线包含 `revision`、文本映射 `files` 与 `assets` 清单。
-2. `list_files` 和 `read_file` 访问内存文件映射。按 UTF-8 计量，上限为 32 个文件、单文件 128 KiB、合计 512 KiB。风格参考图复用现有图片解码器，支持短边至少 64 像素的单帧 PNG、JPEG 或 WebP。服务端受控下载并解码一次，Agent 接收图片附件，生图工具复用同一份像素。
-3. 工具用固定中文模板生成步骤。向同一路径前缀的 `POST progress` 发送 `{ seq, steps }`，素材采纳步骤携带服务端返回的 `assetIds`。首份快照立即发送，后续按一秒窗口合并。每份都包含此前全部步骤，序号递增，成功回执为 HTTP 204。
-4. 模型交付 `{ reply, notes }`，服务端加入工具调用次数、实际模型及版本证据。当前基线只读，编译轮数为零。文件写入和补丁交付由编译流程接入。
+2. Agent 可列举、读取、写入和删除虚拟文件。可编辑路径包括根清单、已有的根级脚本和样式，以及 `src/` 下的 JS、TS（含 JSX、TSX 与模块扩展名）、CSS、JSON。路径段由字母、数字、下划线、连字符和非首位的点组成，禁止 `node_modules` 目录。清单必须保留应用 slug 和 `vendorVersion: "v1.1.0"`，禁止删除。基线与每次写入均按实际内容检查 32 个文件、单文件 128 KiB、总计 512 KiB 的上限。风格参考图复用现有图片解码器，支持短边至少 64 像素的单帧 PNG、JPEG 或 WebP。服务端受控下载并解码一次，Agent 接收图片附件，生图工具复用同一份像素。
+3. `compile` 将当时的完整文件映射发送到回合的 `POST compile`，固定 `publishPreview: false`。编译诊断供模型修正。每次 `OK` 才保存送编快照与返回的哈希。每轮最多编译 `min(limits.maxCompiles, 6)` 次，自动补编计入同一额度。
+4. 模型交付 `{ reply, notes }`。正常结束时，若当前文件与最后成功快照有差异（从未成功时与基线比较），且还有额度，服务端自动补编一次。服务端仅将最后成功快照相对基线的差异组装为补丁，附带同次哈希。仍有未通过编译的改动时，在 `qaReport.notes` 注明丢弃。无成功快照或成功快照与基线相同时省略补丁和哈希。`rounds` 统计送编次数，`compilePassed` 表示本轮有过成功编译。
+5. 工具通过固定中文模板向 `POST progress` 发布步骤全量快照。素材采纳步骤携带回执中的 `assetIds`。首份立即发送，后续按一秒窗口合并，序号递增，成功回执为 HTTP 204。
+
+单次回调超时 10 秒。网络中断、超时和 HTTP 503 最多尝试三次，重发进度复用原快照和序号。401 或 409 结束整轮。回调拒绝重定向。
 
 ## 素材与费用
 
 `generate_assets` 按请求顺序逐张生成。服务端固定使用共享网关的 `gpt-image-1.5`、1024×1024、中等质量和原生透明 PNG。无参考图走生成，有参考图走编辑。收到的 PNG 要有实际透明和可见的像素。无效成图返回 `INVALID_IMAGE`，仍计入本轮生图费用。
 
-每张通过快检的图片通过 `POST /maker-studio/turns/{turnId}/assets` 提交。multipart 字段为 `image`、`clientRef`、`label` 和可选的 `group`，含边界的请求体限 4 MiB。每张图分配独立的 `clientRef`。单次回调超时 10 秒，断线、超时或 HTTP 503 最多尝试三次，原样重发同键同图。401 或 409 结束本回合。回调拒绝重定向。
+每张通过快检的图片通过 `POST /maker-studio/turns/{turnId}/assets` 提交。multipart 字段为 `image`、`clientRef`、`label` 和可选的 `group`，含边界的请求体限 4 MiB。每张图分配独立的 `clientRef`。重试时原样重发同键同图。
 
 回执的 `status` 为 `accepted` 时，工具将 `assetId` 和完整 `manifestEntry` 交还 Agent；为 `rejected` 时返回原因 `MODERATION`、`BLOCKED`、`LIMIT` 或 `INVALID_IMAGE`。Agent 只采用已接受的条目，可按拒绝原因补画或少用。收到 `LIMIT`、达到采纳上限，或主账本余额不足下一张估价时，工具保留当前批次的回执并返回 `BUDGET_REACHED`，在最终证据中记录 `budgetStop: "soft"`。
 
@@ -21,6 +24,6 @@
 
 ## 验证与发布
 
-[流程实现](../../../../src/processes/maker-app-studio/registration.ts)、[问答测试](../../../../test/maker-app-studio.test.ts)和[素材测试](../../../../test/maker-app-studio-assets.test.ts)覆盖本地 HTTP 入口、回执、参考图、费用、预算和失败边界。镜像在非 root、禁网阶段校验固定的 `maker-app-studio-reader@v3` 摘要。正式发布前按[团队版本管理](../../../runtime-skill-versioning.md)补齐来源标签、提交与目录树记录。
+[流程实现](../../../../src/processes/maker-app-studio/registration.ts)、[问答与编辑测试](../../../../test/maker-app-studio.test.ts)和[素材测试](../../../../test/maker-app-studio-assets.test.ts)覆盖本地 HTTP 入口、素材回执、参考图、费用、工具保护、编译额度、补编与回退。镜像在非 root、禁网阶段校验固定的 `maker-app-studio-reader@v4` 摘要。正式发布前按[团队版本管理](../../../runtime-skill-versioning.md)补齐来源标签、提交与目录树记录。
 
-真实验收会产生模型费用并写入 Memebuy。部署素材回调并配置共享模型网关后，在授权回合生成带参考图的素材，核对逐张入库、进度、透明度和实际费用。[启动配置](../../../mvp-release-runbook.md#studio-回合回调)
+真实验收会产生模型费用并写入 Memebuy。部署素材回调并配置共享模型网关后，在授权回合生成带参考图的素材，核对逐张入库、进度、透明度和实际费用。再要求“把标题改成红色”，核对代码补丁与编译哈希。[启动配置](../../../mvp-release-runbook.md#studio-回合回调)

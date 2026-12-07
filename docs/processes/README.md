@@ -9,7 +9,7 @@
 | 场景 | 何时读取 | 当前 Process |
 | --- | --- | --- |
 | [`memene/`](memene/) | 修改 Memene 的新闻图片能力 | 3 个新闻图片 Process |
-| [`memebuy/`](memebuy/) | 修改 Memebuy 独有的业务能力 | 模板制作、商品做同款与 Studio 问答与素材生成 |
+| [`memebuy/`](memebuy/) | 修改 Memebuy 独有的业务能力 | 模板制作、商品做同款、Studio 工作区问答、素材生成与编辑 |
 | [`common/`](common/) | 修改跨产品复用或契约与产品无关的能力 | 海报、CRT 图片、角色表情包和组合任务 Process |
 
 先确定调用产品。一个 Process 只放在一个场景目录中；多个产品调用同一准确版本时，把文档放入 `common/`，各产品场景只记录采用关系和产品限制。

@@ -1,4 +1,4 @@
-/** 为 Studio 回合绑定固定 Skill、共享模型网关和受信 Memebuy 回调。 */
+/** 为 Studio 回合装配固定 Skill、共享模型网关和受信回调。 */
 import { lockedSkill } from "../../agent-runtime/locked-skill.js";
 import { PiTooledAgent } from "../../agent-runtime/tooled.js";
 import { OpenAIImageGenerationClient } from "../../business-api/openai-image-generation.js";

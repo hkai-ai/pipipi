@@ -27,7 +27,7 @@ const input = {
         maxCompiles: 6,
     },
 };
-const manifest = { assets: [] };
+const manifest = { slug: "demo", vendorVersion: "v1.1.0", assets: [] };
 const entry = (label: string, hex: string) => ({
     id: `asset-${hex}`,
     path: `/assets/${hex.repeat(48)}.png`,
@@ -79,6 +79,10 @@ async function paint(
 async function studio(options: {
     run: (agent: TooledAgentRequest) => Promise<TooledAgentResult>;
     upload: (form: FormData) => Response | Promise<Response>;
+    compile?: (body: {
+        files: Record<string, string>;
+        publishPreview: boolean;
+    }) => Response;
     pixels?: number[];
     pngBytes?: number;
     loadReference?: (
@@ -120,6 +124,8 @@ async function studio(options: {
                         assets: [],
                         revision: 1,
                     });
+                if (String(url).endsWith("/compile") && options.compile)
+                    return options.compile(JSON.parse(String(init?.body)));
                 if (String(url).endsWith("/progress")) {
                     steps.push(JSON.parse(String(init?.body)).steps);
                     return new Response(null, { status: 204 });
@@ -165,8 +171,17 @@ async function studio(options: {
 it("三张素材逐张推送，Agent 收到拒审原因并只采用另两张回执", async () => {
     const uploads: FormData[] = [];
     let receipts: ToolResponse | undefined;
-    let draft: { assets: unknown[] } | undefined;
+    const files = {
+        "maker.app.json": JSON.stringify({
+            ...manifest,
+            assets: [entry("汉堡", "a"), entry("蘑菇", "b")],
+        }),
+    };
+    const compile = vi.fn(() =>
+        Response.json({ status: "OK", bundleHash: "compiled-assets" }),
+    );
     const turn = await studio({
+        compile,
         upload(form) {
             uploads.push(form);
             const label = String(form.get("label"));
@@ -194,13 +209,33 @@ it("三张素材逐张推送，Agent 收到拒审原因并只采用另两张回�
                 if (item.status === "accepted")
                     current.assets.push(item.manifestEntry);
             }
-            draft = current;
-            return { ...finished, toolCalls: 2 };
+            const write = agent.tools.find(
+                (tool) => tool.name === "write_file",
+            );
+            if (!write) throw new Error("缺少写入清单的工具");
+            await write.execute(
+                "manifest-update",
+                { path: "maker.app.json", content: JSON.stringify(current) },
+                agent.signal,
+                undefined,
+                {} as never,
+            );
+            return { ...finished, toolCalls: 3 };
         },
     });
     expect(await turn.execute()).toMatchObject({
         status: "succeeded",
-        output: { reply: "已处理素材" },
+        output: {
+            reply: "已处理素材",
+            filePatch: { files },
+            lastCompiledBundleHash: "compiled-assets",
+            qaReport: { rounds: 1, compilePassed: true },
+            evidence: {
+                toolCalls: 3,
+                modelsUsed: { image: ["gpt-image-1.5"] },
+            },
+        },
+        cost: { amount: 0.12, complete: true },
     });
     expect(receipts).toMatchObject({
         results: [
@@ -209,7 +244,10 @@ it("三张素材逐张推送，Agent 收到拒审原因并只采用另两张回�
             { status: "accepted", manifestEntry: entry("蘑菇", "b") },
         ],
     });
-    expect(draft).toEqual({ assets: [entry("汉堡", "a"), entry("蘑菇", "b")] });
+    expect(compile).toHaveBeenCalledExactlyOnceWith({
+        files,
+        publishPreview: false,
+    });
     expect(turn.steps.at(-1)?.flatMap((step) => step.assetIds ?? [])).toEqual([
         "row-a",
         "row-b",

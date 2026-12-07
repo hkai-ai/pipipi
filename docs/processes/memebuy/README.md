@@ -4,7 +4,7 @@
 
 模板编译的模型调用错误复用 [统一诊断](../../process-runtime-design.md#统一诊断与工具选择)，编译、复核与校验活动可以在控制台查看原因；原有合同级诊断和有界修正预算保持不变。 参考图读取归为依赖失败，本地校验的未知程序异常归为内部失败；图片读取公开文案只说明已知失败事实，DNS/Fake-IP 等运维排查不进入公开响应；统一规则见上述诊断文档。
 
-[`maker-app-studio-turn/v1`](maker-app-studio-turn/README.md) 为创作者读取本次 Studio 回合的冻结文件、回答问题，并按需生成透明素材。
+[`maker-app-studio-turn/v1`](maker-app-studio-turn/README.md) 从本回合的冻结文件回答问题，按需生成透明素材并推送入库，按创作者要求编辑并交付已编译的代码补丁。
 
 新增 Memebuy 能力时，先固定产品输入、输出、稳定错误和副作用，再按 [`../README.md`](../README.md#新增或修改-process) 建立准确 Process Registration 与同名文档目录。若多个产品可以原样复用同一契约，将该 Process 放入 [`../common/`](../common/)。
 
