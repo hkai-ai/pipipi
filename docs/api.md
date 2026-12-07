@@ -153,9 +153,9 @@ CRT 与十一个照片海报 `v1`、以及 `mono-color-photo-poster/v2`、`chara
 
 > 各 Process 的完整入参/出参字段、枚举、正则与长度上限请直接查阅 `GET /openapi/processes/{process}/{version}.json`；本节只保留 Schema 无法表达的运行时行为、计费与授权边界。完整场景目录见 [`docs/processes/README.md`](processes/README.md)。
 
-### Maker Studio 工作区问答
+### Maker Studio 工作区问答与编辑
 
-Memebuy 通过 `POST /process-runs` 提交 `maker-app-studio-turn/v1`，传入回合 CUID、应用信息、创作者问题、最近最多 12 条历史消息、工作区摘要和本回合限制。文件由服务端从回合基线读取。文字问答返回 `reply`、`qaReport` 和 `evidence`；此阶段编译轮数为零，参考图 URL 不进入文本模型。工作区或进度回调失败返回 `DEPENDENCY_FAILURE`，模型答复不符合契约返回 `AGENT_FAILURE`。[Studio 回合行为与回调约定](processes/memebuy/maker-app-studio-turn/README.md)
+Memebuy 通过 `POST /process-runs` 提交 `maker-app-studio-turn/v1`，传入回合 CUID、应用信息、创作者问题、最近最多 12 条历史消息、工作区摘要和本回合限制。文件由服务端从回合基线读取。回合返回 `reply`、`qaReport` 和 `evidence`。已编译快照与基线有差异时，另附 `filePatch.files`（新增或修改文件的完整文本）、可选的 `filePatch.deleteFiles` 和对应的 `lastCompiledBundleHash`。纯问答的编译轮数为零。参考图 URL 不进入文本模型。编译回调拒绝访问、工作区或进度回调失败返回 `DEPENDENCY_FAILURE`，模型答复不符合契约返回 `AGENT_FAILURE`。[Studio 回合行为与回调约定](processes/memebuy/maker-app-studio-turn/README.md)
 
 ### 照片海报
 

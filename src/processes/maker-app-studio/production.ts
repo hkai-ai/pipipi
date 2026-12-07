@@ -1,4 +1,4 @@
-/** 将 Studio 文字回合绑定到固定本地 Skill、共享 Pi 配置和受信 Memebuy 回调。 */
+/** 将 Studio 编辑回合绑定到固定本地 Skill、共享 Pi 配置和受信 Memebuy 回调。 */
 import { lockedSkill } from "../../agent-runtime/locked-skill.js";
 import { PiTooledAgent } from "../../agent-runtime/tooled.js";
 import { defineProductionProcess } from "../production.js";
@@ -24,7 +24,9 @@ export const studioProduction = defineProductionProcess({
             agent: new PiTooledAgent({
                 ...pi,
                 skills,
-                instructions: ["按已绑定的 Studio Skill 解答本回合问题。"],
+                instructions: [
+                    "按已绑定的 Studio Skill 处理创作者本回合的提问或代码修改要求。",
+                ],
             }),
             callbacks: new StudioCallbacks(
                 environment.MAKER_STUDIO_CALLBACK_BASE_URL ?? "",

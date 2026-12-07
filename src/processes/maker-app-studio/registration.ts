@@ -1,4 +1,4 @@
-/** 装配 Studio 回合的只读工作区、问答 Agent 和服务端执行证据。 */
+/** 装配 Studio 回合的编辑工具和编译回调，交付答复、已验证的补丁与执行证据。 */
 import { createRequire } from "node:module";
 import {
     AgentExecutionFailure,
@@ -7,17 +7,17 @@ import {
 import {
     type PiTooledAgent,
     ToolCallBudgetExceeded,
-    type TooledAgentResult,
 } from "../../agent-runtime/tooled.js";
 import {
     defineProcessRegistration,
     failProcess,
     type ProcessRegistration,
 } from "../../process-runtime/index.js";
-import type { StudioCallbacks } from "./callbacks.js";
+import { StudioCallbackRejected, type StudioCallbacks } from "./callbacks.js";
 import { StudioProgress } from "./progress.js";
 import { answerSchema, inputSchema, outputSchema } from "./schema.js";
 import { workspaceTools } from "./tools.js";
+import { StudioWorkspace } from "./workspace.js";
 
 const { version: serviceVersion } = createRequire(import.meta.url)(
     "../../../package.json",
@@ -48,8 +48,9 @@ export function createStudioRegistration(options: {
                     "无法读取 Studio 工作区",
                 );
             }
+            const compileStop = new AbortController();
             const progress = new StudioProgress(
-                context.signal,
+                AbortSignal.any([context.signal, compileStop.signal]),
                 (seq, steps, signal) =>
                     options.callbacks.progress(
                         input.turnId,
@@ -58,22 +59,71 @@ export function createStudioRegistration(options: {
                         signal,
                     ),
             );
-            let result: TooledAgentResult;
+            const workspace = new StudioWorkspace(
+                files,
+                input.app.slug,
+                Math.min(6, input.limits.maxCompiles),
+                async (sources) => {
+                    try {
+                        const compiled = await options.callbacks.compile(
+                            input.turnId,
+                            sources,
+                            progress.signal,
+                        );
+                        progress.record(
+                            "compile",
+                            compiled.status === "OK" ? "done" : "failed",
+                        );
+                        return compiled;
+                    } catch (error) {
+                        if (error instanceof StudioCallbackRejected)
+                            compileStop.abort();
+                        throw error;
+                    }
+                },
+            );
             try {
-                result = await context.runActivity("answer_question", () =>
-                    options.agent.run({
-                        prompt: JSON.stringify({
-                            app: input.app,
-                            history: input.history,
-                            message: input.message,
+                const result = await context.runActivity(
+                    "answer_question",
+                    () =>
+                        options.agent.run({
+                            prompt: JSON.stringify({
+                                app: input.app,
+                                history: input.history,
+                                message: input.message,
+                            }),
+                            tools: workspaceTools(workspace, progress),
+                            maxToolCalls: 44,
+                            signal: progress.signal,
                         }),
-                        tools: workspaceTools(files, progress),
-                        maxToolCalls: 44,
-                        signal: progress.signal,
-                    }),
                 );
+                const answer = answerSchema.safeParse(result.output);
+                progress.signal.throwIfAborted();
+                if (answer.success) await workspace.finish();
                 await progress.flush();
+                if (!answer.success)
+                    return failProcess(
+                        "AGENT_FAILURE",
+                        "未能生成有效的工作区答复",
+                    );
+                return {
+                    reply: answer.data.reply,
+                    ...workspace.report(answer.data.notes),
+                    evidence: {
+                        serviceVersion,
+                        skillVersion: options.skillVersion,
+                        modelsUsed: result.modelId
+                            ? { agent: [result.modelId] }
+                            : {},
+                        toolCalls: result.toolCalls,
+                    },
+                };
             } catch (error) {
+                if (compileStop.signal.aborted)
+                    return failProcess(
+                        "DEPENDENCY_FAILURE",
+                        "无法编译 Studio 工作区",
+                    );
                 if (progress.failed)
                     return failProcess(
                         "DEPENDENCY_FAILURE",
@@ -92,25 +142,6 @@ export function createStudioRegistration(options: {
             } finally {
                 progress.close();
             }
-            const answer = answerSchema.safeParse(result.output);
-            if (!answer.success)
-                return failProcess("AGENT_FAILURE", "未能生成有效的工作区答复");
-            return {
-                reply: answer.data.reply,
-                qaReport: {
-                    compilePassed: false,
-                    rounds: 0,
-                    notes: answer.data.notes,
-                },
-                evidence: {
-                    serviceVersion,
-                    skillVersion: options.skillVersion,
-                    modelsUsed: result.modelId
-                        ? { agent: [result.modelId] }
-                        : {},
-                    toolCalls: result.toolCalls,
-                },
-            };
         },
     });
 }

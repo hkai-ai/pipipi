@@ -1,8 +1,10 @@
-/** 使用服务端地址与共享密钥读取 Studio 回合基线并上报步骤快照。 */
+/** 使用服务端地址与共享密钥读取 Studio 回合基线、提交编译并上报步骤。 */
 import { setTimeout as delay } from "node:timers/promises";
 import { z } from "zod";
 import type { Step } from "./progress.js";
 import { turnIdSchema } from "./schema.js";
+
+import { workspaceLimit } from "./workspace.js";
 
 const snapshot = z.object({
     revision: z.int().nonnegative(),
@@ -11,6 +13,32 @@ const snapshot = z.object({
         z.object({ assetId: z.string(), manifestEntry: z.object({}) }),
     ),
 });
+
+const compileResult = z.discriminatedUnion("status", [
+    z.object({ status: z.literal("OK"), bundleHash: z.string().min(1) }),
+    z.object({
+        status: z.enum(["FAILED", "DIAGNOSTICS_FAILED"]),
+        diagnostics: z.array(
+            z.object({
+                file: z.string(),
+                line: z.int(),
+                column: z.int(),
+                code: z.string(),
+                message: z.string(),
+            }),
+        ),
+    }),
+    z.object({
+        status: z.literal("RATE_LIMITED"),
+        retryAfterSeconds: z.number().nonnegative(),
+    }),
+]);
+
+export type CompileResult =
+    | z.infer<typeof compileResult>
+    | { status: "UNAVAILABLE" };
+
+export class StudioCallbackRejected extends Error {}
 
 export class StudioCallbacks {
     private readonly origin: URL;
@@ -70,8 +98,10 @@ export class StudioCallbacks {
             if (response && !response.ok) {
                 // 状态码已确定，丢弃错误正文时断线不改变重试决定。
                 void response.body?.cancel().catch(() => {});
+                if ([401, 403, 409].includes(response.status))
+                    throw new StudioCallbackRejected("Studio 回调被拒绝");
                 if (response.status !== 503)
-                    throw new Error("Studio 回调被拒绝");
+                    throw new Error("Studio 回调未成功");
             }
             if (attempt < 2)
                 await delay(100 * (attempt + 1), undefined, { signal });
@@ -96,6 +126,30 @@ export class StudioCallbacks {
                 }
             },
         );
+    }
+
+    async compile(
+        turnId: string,
+        files: Record<string, string>,
+        signal: AbortSignal,
+    ): Promise<CompileResult> {
+        try {
+            return await this.request(
+                turnId,
+                "compile",
+                {
+                    method: "POST",
+                    headers: { "content-type": "application/json" },
+                    body: JSON.stringify({ files, publishPreview: false }),
+                },
+                signal,
+                async (response) => compileResult.parse(await response.json()),
+            );
+        } catch (error) {
+            signal.throwIfAborted();
+            if (error instanceof StudioCallbackRejected) throw error;
+            return { status: "UNAVAILABLE" };
+        }
     }
 
     workspace(turnId: string, signal: AbortSignal) {
@@ -132,14 +186,8 @@ async function readWorkspace(response: Response) {
     const { files } = snapshot.parse(
         JSON.parse(Buffer.concat(chunks, bytes).toString("utf8")),
     );
-    const entries = Object.entries(files);
-    if (entries.length > 32) throw new Error("工作区文件数量超限");
-    let total = 0;
-    for (const [, source] of entries) {
-        const size = Buffer.byteLength(source);
-        total += size;
-        if (size > 128 * 1024 || total > 512 * 1024)
-            throw new Error("工作区文件大小超限");
-    }
-    return new Map(entries);
+    const workspace = new Map(Object.entries(files));
+    const limit = workspaceLimit(workspace);
+    if (limit) throw new Error(limit);
+    return workspace;
 }
