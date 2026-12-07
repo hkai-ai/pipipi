@@ -1,4 +1,5 @@
-/** 使用服务端地址与共享密钥读取 Studio 回合基线、提交编译并上报步骤。 */
+/** 使用受信回调读取 Studio 基线、推送素材、提交编译并上报步骤。 */
+import { randomUUID } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
 import { z } from "zod";
 import type { Step } from "./progress.js";
@@ -13,6 +14,30 @@ const snapshot = z.object({
         z.object({ assetId: z.string(), manifestEntry: z.object({}) }),
     ),
 });
+
+const assetReceipt = z.discriminatedUnion("status", [
+    z.object({
+        status: z.literal("accepted"),
+        assetId: z.string().min(1),
+        manifestEntry: z.object({
+            id: z.string().regex(/^[a-z0-9](?:[a-z0-9-]{0,46}[a-z0-9])?$/u),
+            path: z.string().regex(/^\/assets\/[a-f0-9]{48}\.png$/u),
+            mime: z.literal("image/png"),
+            width: z.int().min(1).max(1024),
+            height: z.int().min(1).max(1024),
+            hasAlpha: z.boolean(),
+            label: z.string().min(1).max(60),
+            group: z.string().min(1).max(40).optional(),
+            source: z.literal("pipipi_ai"),
+            aiGenerated: z.literal(true),
+        }),
+    }),
+    z.object({
+        status: z.literal("rejected"),
+        reason: z.enum(["MODERATION", "BLOCKED", "LIMIT", "INVALID_IMAGE"]),
+    }),
+]);
+export type AssetReceipt = z.infer<typeof assetReceipt>;
 
 const compileResult = z.discriminatedUnion("status", [
     z.object({ status: z.literal("OK"), bundleHash: z.string().min(1) }),
@@ -125,6 +150,35 @@ export class StudioCallbacks {
                     throw new Error("Studio 进度回执无效");
                 }
             },
+        );
+    }
+
+    async asset(
+        turnId: string,
+        bytes: Uint8Array,
+        label: string,
+        group: string | undefined,
+        signal: AbortSignal,
+    ): Promise<AssetReceipt> {
+        const form = new FormData();
+        form.set("clientRef", randomUUID());
+        form.set("label", label);
+        if (group) form.set("group", group);
+        form.set(
+            "image",
+            new Blob([Uint8Array.from(bytes)], { type: "image/png" }),
+            "asset.png",
+        );
+        // 固定含边界的完整请求体，长度与同键重推都以实际发送的字节为准。
+        const body = await new Response(form).blob();
+        if (body.size > 4 * 1024 * 1024)
+            return { status: "rejected", reason: "INVALID_IMAGE" };
+        return this.request(
+            turnId,
+            "assets",
+            { method: "POST", body },
+            signal,
+            async (response) => assetReceipt.parse(await response.json()),
         );
     }
 

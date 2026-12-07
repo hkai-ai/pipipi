@@ -67,7 +67,10 @@ export const outputSchema = z.strictObject({
     evidence: z.strictObject({
         serviceVersion: z.string().min(1),
         skillVersion: z.string().min(1),
-        modelsUsed: z.strictObject({ agent: z.array(z.string()).optional() }),
+        modelsUsed: z.strictObject({
+            agent: z.array(z.string()).optional(),
+            image: z.array(z.string()).optional(),
+        }),
         toolCalls: z.int().nonnegative(),
         budgetStop: z.enum(["soft", "hard"]).optional(),
     }),

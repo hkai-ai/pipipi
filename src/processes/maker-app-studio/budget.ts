@@ -3,6 +3,8 @@ import type { ToolDefinition } from "@earendil-works/pi-coding-agent";
 
 import { currentCostLedger } from "../../process-runtime/cost.js";
 
+import type { AssetReceipt } from "./callbacks.js";
+
 export class StudioBudget {
     private stopped = false;
     private acceptedAssets = 0;
@@ -17,15 +19,46 @@ export class StudioBudget {
         this.acceptedAssets++;
     }
 
+    private get spentUsd() {
+        return this.ledger?.summary()?.amount ?? 0;
+    }
+
+    canGenerateAsset(unitUsd: number) {
+        return (
+            !this.reached &&
+            this.limits.maxNewAssets > 0 &&
+            Number((this.spentUsd + unitUsd).toFixed(10)) <=
+                this.limits.maxUsdCents / 100
+        );
+    }
+
+    stop(results?: AssetReceipt[]) {
+        this.stopped = true;
+        return {
+            content: [
+                {
+                    type: "text" as const,
+                    text: JSON.stringify({
+                        ok: false,
+                        code: "BUDGET_REACHED",
+                        instruction:
+                            "停止调用工具，基于最后一次编译通过的版本输出 { reply, notes }。",
+                        ...(results ? { results } : {}),
+                    }),
+                },
+            ],
+            details: {},
+        };
+    }
+
     get reached() {
-        const spentUsd = this.ledger?.summary()?.amount ?? 0;
         return (
             this.stopped ||
             this.toolCalls >= 36 ||
             this.compileLimitReached() ||
             (this.acceptedAssets > 0 &&
                 this.acceptedAssets >= this.limits.maxNewAssets) ||
-            spentUsd * 100 >= this.limits.maxUsdCents * 0.9
+            this.spentUsd * 100 >= this.limits.maxUsdCents * 0.9
         );
     }
 
@@ -39,21 +72,9 @@ export class StudioBudget {
                     (tool.name === "generate_assets" &&
                         this.limits.maxNewAssets === 0)
                 ) {
-                    this.stopped = true;
-                    return {
-                        content: [
-                            {
-                                type: "text",
-                                text: JSON.stringify({
-                                    ok: false,
-                                    code: "BUDGET_REACHED",
-                                    instruction:
-                                        "停止调用工具，基于最后一次编译通过的版本输出 { reply, notes }。",
-                                }),
-                            },
-                        ],
-                        details: {},
-                    };
+                    return this.stop(
+                        tool.name === "generate_assets" ? [] : undefined,
+                    );
                 }
                 return tool.execute(...args);
             },

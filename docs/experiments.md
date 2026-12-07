@@ -171,7 +171,7 @@ npm run accept:news-image-business
 
 ## Maker Studio 工作区问答与编辑
 
-在仓库根目录运行 `npm test -- test/maker-app-studio.test.ts`，脚本化 Agent 通过假回调读取基线、编辑文件并编译。测试核对工具边界、编译额度、补丁与哈希的对应关系，以及末次写入的补编与回退。[Studio 回合与真实验收条件](processes/memebuy/maker-app-studio-turn/README.md)
+在仓库根目录运行 `npm test -- test/maker-app-studio*.test.ts`，脚本化 Agent 通过假回调读取基线文件并报告步骤。素材用例通过本地代理响应与 Memebuy 回执验证图片快检、同键重推、单张估价与预算收尾。问答与编辑用例覆盖 UTF-8 字节边界、工具权限、编译额度、补丁与哈希的对应关系，以及末次写入的补编与回退。[Studio 回合与真实验收条件](processes/memebuy/maker-app-studio-turn/README.md)
 
 ## 组合任务 Process
 

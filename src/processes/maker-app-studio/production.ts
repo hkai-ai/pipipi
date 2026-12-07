@@ -1,6 +1,7 @@
-/** 将 Studio 编辑回合绑定到固定本地 Skill、共享 Pi 配置和受信 Memebuy 回调。 */
+/** 为 Studio 回合装配固定 Skill、共享模型网关和受信回调。 */
 import { lockedSkill } from "../../agent-runtime/locked-skill.js";
 import { PiTooledAgent } from "../../agent-runtime/tooled.js";
+import { OpenAIImageGenerationClient } from "../../business-api/openai-image-generation.js";
 import { defineProductionProcess } from "../production.js";
 import { StudioCallbacks } from "./callbacks.js";
 import { createStudioRegistration } from "./registration.js";
@@ -21,11 +22,17 @@ export const studioProduction = defineProductionProcess({
     installedSkills: () => [skill],
     build: ({ environment, pi, skills }) =>
         createStudioRegistration({
+            images: pi.gateway?.apiKey
+                ? new OpenAIImageGenerationClient({
+                      apiKey: pi.gateway.apiKey,
+                      baseUrl: pi.gateway.baseUrl,
+                  })
+                : undefined,
             agent: new PiTooledAgent({
                 ...pi,
                 skills,
                 instructions: [
-                    "按已绑定的 Studio Skill 处理创作者本回合的提问或代码修改要求。",
+                    "按已绑定的 Studio Skill 和本轮工具处理创作者请求。",
                 ],
             }),
             callbacks: new StudioCallbacks(

@@ -1,9 +1,10 @@
-/** 装配 Studio 回合的编辑工具和编译回调，交付答复、已验证的补丁与执行证据。 */
+/** 装配 Studio 素材生成与工作区编辑，交付答复、编译补丁和执行证据。 */
 import { createRequire } from "node:module";
 import {
     AgentExecutionFailure,
     AgentJsonSyntaxError,
 } from "../../agent-runtime/failure.js";
+import type { PiImage } from "../../agent-runtime/session.js";
 import {
     type PiTooledAgent,
     ToolCallBudgetExceeded,
@@ -15,6 +16,8 @@ import {
     failProcess,
     type ProcessRegistration,
 } from "../../process-runtime/index.js";
+import { loadTemplateImage } from "../template-from-image/image.js";
+import { StudioAssets, type StudioImages } from "./assets.js";
 import { StudioBudget } from "./budget.js";
 import { StudioCallbackRejected, type StudioCallbacks } from "./callbacks.js";
 import { StudioProgress } from "./progress.js";
@@ -28,6 +31,8 @@ const { version: serviceVersion } = createRequire(import.meta.url)(
 
 export function createStudioRegistration(options: {
     callbacks: StudioCallbacks;
+    images?: StudioImages;
+    loadReference?: (url: string, signal: AbortSignal) => Promise<PiImage>;
     agent: Pick<PiTooledAgent, "run">;
     skillVersion: string;
 }): ProcessRegistration {
@@ -38,7 +43,7 @@ export function createStudioRegistration(options: {
         outputSchema,
         timeoutMs: 600_000,
         outputMaxBytes: 1_048_576,
-        activities: ["load_workspace", "answer_question"],
+        activities: ["load_workspace", "load_reference", "answer_question"],
         async execute(input, context) {
             const deadline = AbortSignal.timeout(540_000);
             const turnSignal = AbortSignal.any([context.signal, deadline]);
@@ -52,6 +57,26 @@ export function createStudioRegistration(options: {
                     "DEPENDENCY_FAILURE",
                     "无法读取 Studio 工作区",
                 );
+            }
+            let reference: PiImage | undefined;
+            if (input.styleReferenceImageUrl) {
+                const url = input.styleReferenceImageUrl;
+                try {
+                    const { data, mimeType } = await context.runActivity(
+                        "load_reference",
+                        () =>
+                            (options.loadReference ?? loadTemplateImage)(
+                                url,
+                                turnSignal,
+                            ),
+                    );
+                    reference = { data, mimeType };
+                } catch {
+                    return failProcess(
+                        "DEPENDENCY_FAILURE",
+                        "无法读取 Studio 风格参考图",
+                    );
+                }
             }
             const compileStop = new AbortController();
             const progress = new StudioProgress(
@@ -91,10 +116,31 @@ export function createStudioRegistration(options: {
                 () => workspace.compileLimitReached,
                 input.limits,
             );
+            const assets =
+                options.images &&
+                new StudioAssets({
+                    images: options.images,
+                    callbacks: options.callbacks,
+                    turnId: input.turnId,
+                    progress,
+                    budget,
+                    reference,
+                });
             const versions = {
                 serviceVersion,
                 skillVersion: options.skillVersion,
             };
+            function deliveryFailure(
+                code: "AGENT_FAILURE" | "DEPENDENCY_FAILURE",
+                message: string,
+            ) {
+                return assets?.modelUsed
+                    ? failProcess(
+                          "DEPENDENCY_FAILURE_AFTER_COMMIT",
+                          "素材生成可能已计费，本回合未能交付",
+                      )
+                    : failProcess(code, message);
+            }
             try {
                 const result = await context.runActivity(
                     "answer_question",
@@ -105,9 +151,11 @@ export function createStudioRegistration(options: {
                                 history: input.history,
                                 message: input.message,
                             }),
-                            tools: budget.wrap(
-                                workspaceTools(workspace, progress),
-                            ),
+                            ...(reference ? { images: [reference] } : {}),
+                            tools: budget.wrap([
+                                ...workspaceTools(workspace, progress),
+                                ...(assets ? [assets.tool()] : []),
+                            ]),
                             maxToolCalls: 44,
                             signal: progress.signal,
                         }),
@@ -118,7 +166,7 @@ export function createStudioRegistration(options: {
                 await progress.flush();
                 progress.signal.throwIfAborted();
                 if (!answer.success)
-                    return failProcess(
+                    return deliveryFailure(
                         "AGENT_FAILURE",
                         "未能生成有效的工作区答复",
                     );
@@ -127,9 +175,14 @@ export function createStudioRegistration(options: {
                     ...workspace.report(answer.data.notes),
                     evidence: {
                         ...versions,
-                        modelsUsed: result.modelId
-                            ? { agent: [result.modelId] }
-                            : {},
+                        modelsUsed: {
+                            ...(result.modelId
+                                ? { agent: [result.modelId] }
+                                : {}),
+                            ...(assets?.modelUsed
+                                ? { image: [assets.modelUsed] }
+                                : {}),
+                        },
                         toolCalls: result.toolCalls,
                         ...(budget.reached
                             ? { budgetStop: "soft" as const }
@@ -139,20 +192,23 @@ export function createStudioRegistration(options: {
             } catch (error) {
                 if (!progress.signal.aborted) await progress.flush();
                 if (compileStop.signal.aborted)
-                    return failProcess(
+                    return deliveryFailure(
                         "DEPENDENCY_FAILURE",
                         "无法编译 Studio 工作区",
                     );
                 if (progress.failed)
-                    return failProcess(
+                    return deliveryFailure(
                         "DEPENDENCY_FAILURE",
                         "无法更新 Studio 回合进度",
                     );
-                if (
+                const agentStopped =
                     deadline.aborted ||
                     error instanceof AgentExecutionFailure ||
                     error instanceof AgentJsonSyntaxError ||
-                    error instanceof ToolCallBudgetExceeded
+                    error instanceof ToolCallBudgetExceeded;
+                if (
+                    agentStopped &&
+                    (!progress.signal.aborted || deadline.aborted)
                 ) {
                     const report = workspace.report([]);
                     if (report.qaReport.compilePassed) {
@@ -162,7 +218,9 @@ export function createStudioRegistration(options: {
                             evidence: {
                                 ...versions,
                                 budgetStop: "hard" as const,
-                                modelsUsed: {},
+                                modelsUsed: assets?.modelUsed
+                                    ? { image: [assets.modelUsed] }
+                                    : {},
                                 toolCalls:
                                     budget.toolCalls +
                                     Number(
@@ -171,11 +229,17 @@ export function createStudioRegistration(options: {
                             },
                         };
                     }
-                    return failProcess(
+                }
+                if (agentStopped)
+                    return deliveryFailure(
                         "AGENT_FAILURE",
                         "未能生成有效的工作区答复",
                     );
-                }
+                if (assets?.modelUsed)
+                    return deliveryFailure(
+                        "DEPENDENCY_FAILURE",
+                        "无法交付 Studio 回合",
+                    );
                 throw error;
             } finally {
                 progress.close();

@@ -6,8 +6,14 @@ const labels = {
     write_file: "写入文件",
     delete_file: "删除文件",
     compile: "编译工作区",
+    generate_assets: "生成素材",
 };
-export type Step = { key: string; label: string; status: "done" | "failed" };
+export type Step = {
+    key: string;
+    label: string;
+    status: "done" | "failed";
+    assetIds?: string[];
+};
 
 export class StudioProgress {
     readonly #steps: Step[] = [];
@@ -30,12 +36,17 @@ export class StudioProgress {
         this.signal = AbortSignal.any([signal, this.#stop.signal]);
     }
 
-    record(tool: keyof typeof labels, status: Step["status"]) {
+    record(
+        tool: keyof typeof labels,
+        status: Step["status"],
+        assetId?: string,
+    ) {
         this.signal.throwIfAborted();
         this.#steps.push({
             key: `${tool}-${this.#steps.length + 1}`,
             label: labels[tool],
             status,
+            ...(assetId ? { assetIds: [assetId] } : {}),
         });
         // 等待中的多次操作共享下一份全量快照，模型读取内存文件无需等限速窗口。
         const send = this.#pending

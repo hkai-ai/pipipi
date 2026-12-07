@@ -15,7 +15,7 @@ Memebuy 新模板任务走 `template-from-image/v3`；默认直接使用原图�
 | `memebuy` | `template-from-image/v1` | `{ imageUrl, note? }` | `{ template }`，Gallery v2 草稿 |
 | `memebuy` | [`template-master/v2`](docs/api.md#模板单次修图template-masterv2) | `{ imageUrl, operation, transparent, watermarkNote?, template? }` | `{ preparedImage, master }`，单次 AI 修图结果与基础可印状态 |
 | `memebuy` | [`template-master/v1`](docs/api.md#母版生成template-masterv1) | 原图、预算，及 `sourceRunId` 或兼容直传 v4 草稿、原图状况与可选 `sourceTexts` | `{ preparedImage, master }`，预算耗尽时提供有界的文字差异说明 |
-| `memebuy` | [`maker-app-studio-turn/v1`](docs/processes/memebuy/maker-app-studio-turn/README.md) | 回合元数据、问题与对话历史 | 文字答复、编译通过的文件补丁与预算收尾证据 |
+| `memebuy` | [`maker-app-studio-turn/v1`](docs/processes/memebuy/maker-app-studio-turn/README.md) | 回合元数据、创作请求、历史与可选风格参考图 | 答复、含预算收尾状态的执行证据与可选的已编译文件补丁，生成的透明素材通过回调入库 |
 | `memebuy` | [`product-remix/v1`](docs/processes/memebuy/product-remix/README.md) | 原印花图、可选 0–9 张参考图、编辑意图、可选尺寸与预算 | `{ image, modelName, resolvedTier }` |
 | `common` | `minimal-zine-poster/v1` | `{ "brief": string, "text"?: string }` | `{ "prompt", "recipe", "interpretation", "image" }` |
 | `common` | `crt-interface-image/v1` | `{ "sourceImageUrl", "palette", "aspectRatio" }` | `{ "aspectRatio", "image" }` |
