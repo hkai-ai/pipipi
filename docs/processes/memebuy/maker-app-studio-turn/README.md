@@ -30,6 +30,6 @@ Pi 的硬上限为 44 次工具调用。540 秒自停从回合开始计时，为
 
 ## 验证与发布
 
-[流程实现](../../../../src/processes/maker-app-studio/registration.ts)、[问答与编辑测试](../../../../test/maker-app-studio.test.ts)和[素材测试](../../../../test/maker-app-studio-assets.test.ts)覆盖本地 HTTP 入口、素材回执、参考图、费用、工具保护、编译额度、补编与回退。镜像在非 root、禁网阶段校验固定的 `maker-app-studio-reader@v4` 摘要。正式发布前按[团队版本管理](../../../runtime-skill-versioning.md)补齐来源标签、提交与目录树记录。
+[流程实现](../../../../src/processes/maker-app-studio/registration.ts)、[问答与编辑测试](../../../../test/maker-app-studio.test.ts)和[素材测试](../../../../test/maker-app-studio-assets.test.ts)覆盖本地 HTTP 入口、素材回执、参考图、费用、工具保护、编译额度、补编与回退。镜像在非 root、禁网阶段校验固定的 `maker-app-studio-reader@v5` 摘要。正式发布前按[团队版本管理](../../../runtime-skill-versioning.md)补齐来源标签、提交与目录树记录。
 
 真实验收会产生模型费用并写入 Memebuy。部署素材回调并配置共享模型网关后，在授权回合生成带参考图的素材，核对逐张入库、进度、透明度和实际费用。再要求“把标题改成红色”，核对代码补丁与编译哈希。[启动配置](../../../mvp-release-runbook.md#studio-回合回调)

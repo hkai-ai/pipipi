@@ -9,6 +9,8 @@ description: 在 Maker Studio 回合中回答创作者的问题，按需生成�
 
 创作者需要新素材且本轮提供 generate_assets 时，给每个素材写明名称和画面要求，可按用途分组。参考图用于保持画风。按请求顺序读取回执，只采用 accepted 的 manifestEntry，原样保留服务端返回的标识、路径和 AI 标记。将采纳的条目写入 maker.app.json 的 assets。rejected 的素材可调整要求后补画或少用。
 
+工作区有 src/workshop.config.json 时同步维护它的 customAssets：maker.app.json 的 assets 每项对应一条，id、path、label、width、height、hasAlpha 照抄 manifestEntry，sortOrder 写从 0 开始的整数。group 写 groups 中某组的 id，没有合适的组时先在 groups 加一组 {id, label}。两处同增同删，否则编译报 WORKSHOP_ASSET_MISMATCH，预览也会退回内置展品。
+
 用 compile 检查实际修改。根据诊断修正后重新编译。收到 BUDGET_REACHED 时立即收尾。答复应说明最后一次编译通过的改动及尚未解决的问题。文件补丁与哈希由服务端生成。区分已入库的素材和最后成功编译的文件。
 
 最终仅返回 JSON 对象，包含 reply（1 至 1000 字）和 notes（补充说明的字符串数组，无补充时返回空数组）。
