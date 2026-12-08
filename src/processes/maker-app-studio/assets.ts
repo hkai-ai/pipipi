@@ -15,7 +15,11 @@ import {
     withCostLedger,
 } from "../../process-runtime/cost.js";
 import type { StudioBudget } from "./budget.js";
-import type { AssetReceipt, StudioCallbacks } from "./callbacks.js";
+import {
+    type AssetReceipt,
+    StudioCallbackRejected,
+    type StudioCallbacks,
+} from "./callbacks.js";
 import type { StudioProgress } from "./progress.js";
 
 export type StudioImages = Pick<
@@ -25,7 +29,10 @@ export type StudioImages = Pick<
 
 export type AssetResult =
     | AssetReceipt
-    | { status: "rejected"; reason: "GENERATION_FAILED" };
+    | {
+          status: "rejected";
+          reason: "GENERATION_FAILED" | "CALLBACK_UNAVAILABLE";
+      };
 
 const imageModel = "gpt-image-1.5";
 const imageSize = "1024x1024";
@@ -120,13 +127,22 @@ export class StudioAssets {
         } catch {
             return { status: "rejected", reason: "INVALID_IMAGE" };
         }
-        return callbacks.asset(
-            turnId,
-            image.bytes,
-            label,
-            group,
-            progress.signal,
-        );
+        try {
+            return await callbacks.asset(
+                turnId,
+                image.bytes,
+                label,
+                group,
+                progress.signal,
+            );
+        } catch (error) {
+            progress.signal.throwIfAborted();
+            if (error instanceof StudioCallbackRejected) {
+                progress.close(error);
+                throw error;
+            }
+            return { status: "rejected", reason: "CALLBACK_UNAVAILABLE" };
+        }
     }
 
     tool() {
@@ -144,30 +160,24 @@ export class StudioAssets {
                 const { progress, budget } = this.options;
                 const signal = progress.signal;
                 const results: AssetResult[] = [];
-                try {
-                    for (const request of assets) {
-                        signal.throwIfAborted();
-                        if (!budget.canGenerateAsset(imageUnitUsd))
-                            return budget.stopAssets(results);
-                        const receipt = await this.generate(request);
-                        results.push(receipt);
-                        if (receipt.status === "accepted") {
-                            budget.recordAcceptedAsset();
-                            progress.record(
-                                "generate_assets",
-                                "done",
-                                receipt.assetId,
-                            );
-                        } else {
-                            progress.record("generate_assets", "failed");
-                            if (receipt.reason === "LIMIT")
-                                return budget.stopAssets(results);
-                        }
-                    }
-                } catch {
+                for (const request of assets) {
                     signal.throwIfAborted();
-                    progress.close();
-                    throw new Error("无法生成或推送 Studio 素材");
+                    if (!budget.canGenerateAsset(imageUnitUsd))
+                        return budget.stopAssets(results);
+                    const receipt = await this.generate(request);
+                    results.push(receipt);
+                    if (receipt.status === "accepted") {
+                        budget.recordAcceptedAsset();
+                        progress.record(
+                            "generate_assets",
+                            "done",
+                            receipt.assetId,
+                        );
+                    } else {
+                        progress.record("generate_assets", "failed");
+                        if (receipt.reason === "LIMIT")
+                            return budget.stopAssets(results);
+                    }
                 }
                 if (!budget.canGenerateAsset(imageUnitUsd))
                     return budget.stopAssets(results);

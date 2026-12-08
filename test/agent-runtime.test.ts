@@ -1,6 +1,12 @@
-import { mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import {
+    mkdirSync,
+    mkdtempSync,
+    readdirSync,
+    rmSync,
+    writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import {
     type CreateAgentSessionOptions,
     type CreateAgentSessionResult,
@@ -203,6 +209,42 @@ describe("structured Pi Agent", () => {
 });
 
 describe("Pi SDK session isolation", () => {
+    it.each([".pi", "agent"])(
+        "会话系统提示忽略 %s 目录的 APPEND_SYSTEM.md",
+        async (source) => {
+            const cwd = mkdtempSync(join(tmpdir(), "pipipi-prompt-"));
+            try {
+                mkdirSync(join(cwd, source));
+                const marker = "本地附加提示测试标记";
+                writeFileSync(join(cwd, source, "APPEND_SYSTEM.md"), marker);
+                const support = new PiSessionSupport({
+                    cwd,
+                    agentDir: join(cwd, "agent"),
+                    skills: createPosterSkillRefs().map((ref) => ({
+                        ...ref,
+                        path: resolve(ref.path),
+                    })),
+                    instructions: ["固定会话指令"],
+                    provider: "openai",
+                    model: "gpt-5.6-terra",
+                    modelRuntime: await createEmptyModelRuntime(),
+                });
+                const session = await support.open({
+                    noTools: "all",
+                    tools: [],
+                });
+                try {
+                    expect(session.systemPrompt).toContain("固定会话指令");
+                    expect(session.systemPrompt.includes(marker)).toBe(false);
+                } finally {
+                    session.dispose();
+                }
+            } finally {
+                rmSync(cwd, { recursive: true, force: true });
+            }
+        },
+    );
+
     it("ignores local settings and exposes only the supplied Tools without writing sessions", async () => {
         const agentDir = mkdtempSync(join(tmpdir(), "pipipi-pi-settings-"));
         writeFileSync(

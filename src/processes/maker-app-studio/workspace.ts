@@ -93,8 +93,10 @@ export class StudioWorkspace {
 
     async compile() {
         const files = new Map(this.files);
-        this.rounds++;
         const result = await this.compileFiles(Object.fromEntries(files));
+        if (result.status === "RATE_LIMITED" || result.status === "UNAVAILABLE")
+            return result;
+        this.rounds++;
         if (result.status === "OK")
             this.lastGoodWorkspace = { files, bundleHash: result.bundleHash };
         return result;

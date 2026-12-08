@@ -562,13 +562,52 @@ it("图片本身刚好 4 MiB 时，multipart 信封超限也不推送", async ()
     });
 });
 
-it.each([401, 409, 503])(
+it.each([503, 502])(
+    "素材回调持续 %s 只拒绝该张，继续采纳下一张",
+    async (status) => {
+        let retries = 0;
+        const upload = vi.fn((form: FormData) =>
+            form.get("label") === "汉堡"
+                ? new Response(null, {
+                      status,
+                      headers: { "Retry-After": retries++ === 0 ? "0" : "60" },
+                  })
+                : accepted("辣椒", "b"),
+        );
+        let receipts: ToolResponse | undefined;
+        const turn = await studio({
+            upload,
+            async run(agent) {
+                receipts = await paint(agent, ["汉堡", "辣椒"]);
+                return finished;
+            },
+        });
+        expect(await turn.execute()).toMatchObject({
+            status: "succeeded",
+            cost: { amount: 0.08, complete: true },
+        });
+        expect(receipts?.results).toMatchObject([
+            { status: "rejected", reason: "CALLBACK_UNAVAILABLE" },
+            { status: "accepted", assetId: "row-b" },
+        ]);
+        expect(upload).toHaveBeenCalledTimes(3);
+        expect(turn.render).toHaveBeenCalledTimes(2);
+    },
+);
+
+it.each([401, 403, 409])(
     "付费后素材回调 %s 终止回合，即使 Agent 尝试交付也不会重画",
     async (status) => {
         const upload = vi.fn(() => new Response("私有诊断", { status }));
         const turn = await studio({
             upload,
+            compile: () => Response.json({ status: "OK", bundleHash: "good" }),
             async run(agent) {
+                await callWorkspaceTool(agent, "write_file", {
+                    path: "src/app.ts",
+                    content: "已编译",
+                });
+                await callWorkspaceTool(agent, "compile");
                 await paint(agent, ["食材"]).catch(() => undefined);
                 return finished;
             },
@@ -579,7 +618,7 @@ it.each([401, 409, 503])(
             cost: { amount: 0.04, complete: true },
         });
         expect(turn.render).toHaveBeenCalledTimes(1);
-        expect(upload).toHaveBeenCalledTimes(status === 503 ? 3 : 1);
+        expect(upload).toHaveBeenCalledTimes(1);
     },
 );
 

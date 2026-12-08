@@ -155,11 +155,11 @@ CRT 与十一个照片海报 `v1`、以及 `mono-color-photo-poster/v2`、`chara
 
 ### Maker Studio 工作区问答与编辑
 
-Memebuy 通过 `POST /process-runs` 提交 `maker-app-studio-turn/v1`，传入回合 CUID、应用信息、创作者问题、最近最多 12 条历史消息、工作区摘要和本回合限制。文件由服务端从回合基线读取。回合返回 `reply`、`qaReport` 和 `evidence`。已编译快照与基线有差异时，另附 `filePatch.files`（新增或修改文件的完整文本）、可选的 `filePatch.deleteFiles` 和对应的 `lastCompiledBundleHash`。纯问答的编译轮数为零。可选的风格参考图经服务端解码后作为附件传入 Agent，生图工具复用同一份图片。参考图 URL 不进入文本模型。生成素材逐张入库，顶层 `cost` 包含生图估价。
+Memebuy 通过 `POST /process-runs` 提交 `maker-app-studio-turn/v1`，传入回合 CUID、应用信息、创作者问题、最近最多 12 条历史消息、工作区摘要和本回合限制。文件由服务端从回合基线读取。回合返回 `reply`、`qaReport` 和 `evidence`。已编译快照与基线有差异时，另附 `filePatch.files`（新增或修改文件的完整文本）、可选的 `filePatch.deleteFiles` 和对应的 `lastCompiledBundleHash`。编译轮数只统计已返回成功或编译诊断的请求。纯问答的编译轮数为零。可选的风格参考图经服务端解码后作为附件传入 Agent，生图工具复用同一份图片。参考图 URL 不进入文本模型。生成素材逐张入库，顶层 `cost` 包含生图估价。
 
 每轮最多正常执行 36 次工具调用，第 37 次起提示收尾，Pi 硬上限为 44 次。已知费用达到预算的 90% 时限制所有工具；编译和素材额度分别只限制对应工具。正常结束且尚有编译次数时可自动补编。工具实际返回过预算提示且模型正常交付时，`evidence.budgetStop` 为 `soft`。Agent 硬熔断、到达 540 秒、执行失败，或最终答复未通过 JSON 语法或字段校验时，若已有成功编译的快照，则交付该快照与固定回复，标记为 `hard`。无可交付快照且尚未派发生图时返回 `AGENT_FAILURE`。读取基线或参考图失败、回调拒绝访问或回合已终态，派发生图前返回 `DEPENDENCY_FAILURE`。进度暂不可用时仍交付回合结果。已派发生图且无法交付时返回 `DEPENDENCY_FAILURE_AFTER_COMMIT`。
 
-素材使用 `gpt-image-1.5` 生成 1024×1024 透明 PNG，每张成功生成的图片估价 0.04 USD。单张生图失败后继续处理其余素材，确定未计费时记零，费用无法确认时顶层 `cost` 中的已知金额仅为下限。[Studio 回合行为与回调约定](processes/memebuy/maker-app-studio-turn/README.md)
+素材使用 `gpt-image-1.5` 生成 1024×1024 透明 PNG，每张成功生成的图片估价 0.04 USD。单张生图失败或素材回调重试后仍不可用时，继续处理其余素材，确定未计费时记零，费用无法确认时顶层 `cost` 中的已知金额仅为下限。[Studio 回合行为与回调约定](processes/memebuy/maker-app-studio-turn/README.md)
 
 ### 照片海报
 

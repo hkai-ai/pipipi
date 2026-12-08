@@ -27,7 +27,6 @@ export class StudioProgress {
     #seq = 0;
     #nextAt = 0;
     #pending?: Promise<void>;
-    failed = false;
 
     constructor(
         signal: AbortSignal,
@@ -56,10 +55,7 @@ export class StudioProgress {
         const send = this.#pending
             ? this.#pending.then(() => this.#publish())
             : this.#publish();
-        this.#pending = send.catch(() => {
-            if (!this.signal.aborted) this.failed = true;
-            this.close();
-        });
+        this.#pending = send.catch((error: unknown) => this.close(error));
     }
 
     async #publish() {
@@ -87,7 +83,7 @@ export class StudioProgress {
         await this.#pending;
     }
 
-    close() {
-        this.#stop.abort();
+    close(reason?: unknown) {
+        this.#stop.abort(reason);
     }
 }

@@ -208,6 +208,7 @@ export class PiSessionSupport {
             noPromptTemplates: true,
             noThemes: true,
             noContextFiles: true,
+            appendSystemPrompt: [],
             systemPrompt: (this.#skillFirst
                 ? [loaded.instructions, ...this.#instructions]
                 : [...this.#instructions, loaded.instructions]

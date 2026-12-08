@@ -46,6 +46,7 @@ export function createStudioRegistration(options: {
         outputMaxBytes: 1_048_576,
         activities: ["load_workspace", "load_reference", "answer_question"],
         async execute(input, context) {
+            const retryBefore = performance.now() + agentTimeoutMs;
             const deadline = AbortSignal.timeout(agentTimeoutMs);
             const turnSignal = AbortSignal.any([context.signal, deadline]);
             let files: ReadonlyMap<string, string>;
@@ -79,9 +80,8 @@ export function createStudioRegistration(options: {
                     );
                 }
             }
-            const compileStop = new AbortController();
             const progress = new StudioProgress(
-                AbortSignal.any([turnSignal, compileStop.signal]),
+                turnSignal,
                 (seq, steps, signal) =>
                     options.callbacks.progress(
                         input.turnId,
@@ -100,6 +100,7 @@ export function createStudioRegistration(options: {
                             input.turnId,
                             sources,
                             progress.signal,
+                            retryBefore,
                         );
                         progress.record(
                             "compile",
@@ -108,7 +109,7 @@ export function createStudioRegistration(options: {
                         return compiled;
                     } catch (error) {
                         if (error instanceof StudioCallbackRejected)
-                            compileStop.abort();
+                            progress.close(error);
                         throw error;
                     }
                 },
@@ -192,45 +193,34 @@ export function createStudioRegistration(options: {
                 };
             } catch (error) {
                 if (!progress.signal.aborted) await progress.flush();
-                if (compileStop.signal.aborted)
+                const stopReason = progress.signal.reason;
+                if (stopReason instanceof StudioCallbackRejected)
                     return deliveryFailure(
                         "DEPENDENCY_FAILURE",
-                        "无法编译 Studio 工作区",
+                        stopReason.message,
                     );
-                if (progress.failed)
-                    return deliveryFailure(
-                        "DEPENDENCY_FAILURE",
-                        "无法更新 Studio 回合进度",
-                    );
+                const report = workspace.report([]);
+                if (report.qaReport.compilePassed) {
+                    return {
+                        reply: "已保留本轮最后一次编译通过的版本。",
+                        ...report,
+                        evidence: {
+                            ...versions,
+                            budgetStop: "hard" as const,
+                            modelsUsed: assets?.modelUsed
+                                ? { image: [assets.modelUsed] }
+                                : {},
+                            toolCalls:
+                                budget.toolCalls +
+                                Number(error instanceof ToolCallBudgetExceeded),
+                        },
+                    };
+                }
                 const agentStopped =
                     deadline.aborted ||
                     error instanceof AgentExecutionFailure ||
                     error instanceof AgentJsonSyntaxError ||
                     error instanceof ToolCallBudgetExceeded;
-                if (
-                    agentStopped &&
-                    (!progress.signal.aborted || deadline.aborted)
-                ) {
-                    const report = workspace.report([]);
-                    if (report.qaReport.compilePassed) {
-                        return {
-                            reply: "已保留本轮最后一次编译通过的版本。",
-                            ...report,
-                            evidence: {
-                                ...versions,
-                                budgetStop: "hard" as const,
-                                modelsUsed: assets?.modelUsed
-                                    ? { image: [assets.modelUsed] }
-                                    : {},
-                                toolCalls:
-                                    budget.toolCalls +
-                                    Number(
-                                        error instanceof ToolCallBudgetExceeded,
-                                    ),
-                            },
-                        };
-                    }
-                }
                 if (agentStopped)
                     return deliveryFailure(
                         "AGENT_FAILURE",

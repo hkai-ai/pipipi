@@ -641,22 +641,129 @@ it("末次显式编译返回诊断后自动补编一次，仍失败就交付上�
     expect(compile).toHaveBeenCalledTimes(3);
 });
 
-it("没有编译通过的版本时保留答复和说明，省略补丁与哈希", async () => {
-    const result = await editTurn(
-        async (call) => {
-            await call("write_file", {
-                path: "src/title.css",
-                content: redTitle,
+it.each(["工具", "收尾"])(
+    "%s编译按限流回执等待后重试，两次限流仍保留编译额度",
+    async (entry) => {
+        const attempts: number[] = [];
+        const result = await editTurn(
+            async (call) => {
+                await call("write_file", {
+                    path: "src/title.css",
+                    content: redTitle,
+                });
+                if (entry === "工具")
+                    expect(JSON.parse(await call("compile")).status).toBe("OK");
+            },
+            () => {
+                attempts.push(performance.now());
+                return attempts.length < 3
+                    ? { status: "RATE_LIMITED", retryAfterSeconds: 0.04 }
+                    : { status: "OK", bundleHash: "red" };
+            },
+            { maxCompiles: 1 },
+        );
+        expect(result).toMatchObject({
+            status: "succeeded",
+            output: { lastCompiledBundleHash: "red", qaReport: { rounds: 1 } },
+        });
+        expect(attempts).toHaveLength(3);
+        expect(attempts[1] - attempts[0]).toBeGreaterThanOrEqual(39);
+        expect(attempts[2] - attempts[1]).toBeGreaterThanOrEqual(39);
+    },
+);
+
+it("回合信号中止限流等待时交付最近一次通过的编译", async () => {
+    const stop = new AbortController();
+    let attempts = 0;
+    const { registration } = setup(
+        async (url) => {
+            if (String(url).endsWith("/workspace")) return workspace(baseFiles);
+            if (String(url).endsWith("/progress"))
+                return new Response(null, { status: 204 });
+            if (++attempts === 1)
+                return Response.json({ status: "OK", bundleHash: "red" });
+            setTimeout(() => stop.abort(), 10);
+            return Response.json({
+                status: "RATE_LIMITED",
+                retryAfterSeconds: 30,
             });
         },
-        () => ({ status: "RATE_LIMITED", retryAfterSeconds: 3 }),
+        async ({ tools, signal }) => {
+            const write = tools.find((tool) => tool.name === "write_file");
+            const compile = tools.find((tool) => tool.name === "compile");
+            if (!write || !compile) throw new Error("缺少编辑工具");
+            await write.execute(
+                "1",
+                { path: "src/title.css", content: redTitle },
+                signal,
+                undefined,
+                {} as never,
+            );
+            await compile.execute("2", {}, signal, undefined, {} as never);
+            await write.execute(
+                "3",
+                { path: "src/title.css", content: "未编译" },
+                signal,
+                undefined,
+                {} as never,
+            );
+            return { output: { reply: "已处理", notes: [] }, toolCalls: 3 };
+        },
     );
+    const accepted = registration.accept(request.input);
+    if (!accepted.accepted) throw new Error("回合测试输入无效");
+    expect(
+        await registration.run(accepted.acceptedInput, {
+            runId: "studio-test",
+            signal: stop.signal,
+        }),
+    ).toMatchObject({
+        status: "succeeded",
+        output: {
+            filePatch: { files: { "src/title.css": redTitle } },
+            lastCompiledBundleHash: "red",
+            qaReport: { rounds: 1 },
+        },
+    });
+    expect(stop.signal.aborted).toBe(true);
+    expect(attempts).toBe(2);
+});
+
+it("收尾补编的限流等待超过 540 秒时交付已通过的版本", async () => {
+    const compile = vi
+        .fn()
+        .mockReturnValueOnce({ status: "OK", bundleHash: "red" })
+        .mockReturnValue({ status: "RATE_LIMITED", retryAfterSeconds: 540 });
+    const result = await editTurn(async (call) => {
+        await call("write_file", { path: "src/title.css", content: redTitle });
+        await call("compile");
+        await call("write_file", { path: "src/title.css", content: "未编译" });
+    }, compile);
+    expect(compile).toHaveBeenCalledTimes(2);
+    expect(result).toMatchObject({
+        status: "succeeded",
+        output: { lastCompiledBundleHash: "red", qaReport: { rounds: 1 } },
+    });
+});
+
+it("没有编译通过的版本时保留答复和说明，省略补丁与哈希", async () => {
+    const compile = vi.fn(() => ({
+        status: "RATE_LIMITED",
+        retryAfterSeconds: 0,
+    }));
+    const result = await editTurn(async (call) => {
+        await call("write_file", {
+            path: "src/title.css",
+            content: redTitle,
+        });
+    }, compile);
+    expect(compile).toHaveBeenCalledTimes(3);
     expect(result).toMatchObject({
         status: "succeeded",
         output: {
             qaReport: {
                 compilePassed: false,
-                rounds: 1,
+                rounds: 0,
                 notes: [expect.stringContaining("丢弃")],
             },
         },
@@ -713,7 +820,7 @@ it("补编服务发生故障时交付上次成功快照", async () => {
         output: {
             filePatch: { files: { "src/title.css": redTitle } },
             lastCompiledBundleHash: "red-bundle",
-            qaReport: { rounds: 2, notes: [expect.stringContaining("丢弃")] },
+            qaReport: { rounds: 1, notes: [expect.stringContaining("丢弃")] },
         },
     });
 });
@@ -838,6 +945,7 @@ it("Agent 硬熔断后交付最后编译版本，舍弃其后的写入", async (
 });
 
 it.each([
+    new Error("会话意外关闭"),
     new AgentJsonSyntaxError("模型私有原文"),
     new AgentExecutionFailure({ stage: "request", code: "connection" }),
 ])("Agent 返回 $name 时沿用最后一次成功编译的版本", async (error) => {

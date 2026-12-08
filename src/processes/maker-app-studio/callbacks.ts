@@ -63,7 +63,8 @@ export type CompileResult =
     | z.infer<typeof compileResult>
     | { status: "UNAVAILABLE" };
 
-const callbackTimeoutMs = 30_000;
+const callbackRetry = { windowMs: 30_000, requestMs: 10_000, attempts: 3 };
+const assetRetry = { windowMs: 60_000, requestMs: 25_000, attempts: 8 };
 
 function retryDelay(header: string | null, attempt: number) {
     if (header && /^\d+$/u.test(header)) return Number(header) * 1000;
@@ -72,6 +73,13 @@ function retryDelay(header: string | null, attempt: number) {
         ? Math.max(0, at - Date.now())
         : 100 * (attempt + 1);
 }
+
+const rejectionMessages = {
+    workspace: "无法读取 Studio 工作区",
+    compile: "无法编译 Studio 工作区",
+    progress: "无法更新 Studio 回合进度",
+    assets: "Studio 素材回调被拒绝",
+};
 
 export class StudioCallbackRejected extends Error {}
 
@@ -100,7 +108,7 @@ export class StudioCallbacks {
 
     private async request<T>(
         turnId: string,
-        path: string,
+        path: keyof typeof rejectionMessages,
         init: RequestInit,
         signal: AbortSignal,
         consume: (response: Response) => Promise<T>,
@@ -109,12 +117,16 @@ export class StudioCallbacks {
             `/maker-studio/turns/${turnIdSchema.parse(turnId)}/${path}`,
             this.origin,
         );
-        const expiresAt = performance.now() + callbackTimeoutMs;
-        for (let attempt = 0; attempt < 3; attempt++) {
+        const policy = path === "assets" ? assetRetry : callbackRetry;
+        const start = performance.now();
+        const expiresAt = start + policy.windowMs;
+        for (let attempt = 0; attempt < policy.attempts; attempt++) {
             signal.throwIfAborted();
             const remaining = Math.ceil(expiresAt - performance.now());
             if (remaining <= 0) break;
-            const deadline = AbortSignal.timeout(Math.min(10_000, remaining));
+            const deadline = AbortSignal.timeout(
+                Math.min(policy.requestMs, remaining),
+            );
             let response: Response | undefined;
             try {
                 response = await this.fetcher(url, {
@@ -143,15 +155,29 @@ export class StudioCallbacks {
                 if (!response.bodyUsed)
                     void response.body?.cancel().catch(() => {});
                 if (!busy && [401, 403, 409].includes(response.status))
-                    throw new StudioCallbackRejected("Studio 回调被拒绝");
-                if (!busy && response.status !== 503)
+                    throw new StudioCallbackRejected(rejectionMessages[path]);
+                if (
+                    !busy &&
+                    response.status !== 503 &&
+                    !(path === "assets" && response.status >= 500)
+                )
                     throw new Error("Studio 回调未成功");
             }
-            const wait = retryDelay(
+            let wait = retryDelay(
                 response?.headers.get("retry-after") ?? null,
                 attempt,
             );
-            if (attempt === 2 || wait >= expiresAt - performance.now()) break;
+            // 短 Retry-After 可能提前耗尽次数，为已占用的回执保留一次接管机会。
+            if (path === "assets" && attempt === policy.attempts - 2)
+                wait = Math.max(
+                    wait,
+                    Math.ceil(start + 31_000 - performance.now()),
+                );
+            if (
+                attempt === policy.attempts - 1 ||
+                wait >= expiresAt - performance.now()
+            )
+                break;
             await delay(wait, undefined, { signal });
         }
         throw new Error("Studio 回调暂不可用");
@@ -209,19 +235,29 @@ export class StudioCallbacks {
         turnId: string,
         files: Record<string, string>,
         signal: AbortSignal,
+        retryBefore: number,
     ): Promise<CompileResult> {
+        const init = {
+            method: "POST",
+            headers: { "content-type": "application/json" },
+            body: JSON.stringify({ files, publishPreview: false }),
+        };
         try {
-            return await this.request(
-                turnId,
-                "compile",
-                {
-                    method: "POST",
-                    headers: { "content-type": "application/json" },
-                    body: JSON.stringify({ files, publishPreview: false }),
-                },
-                signal,
-                async (response) => compileResult.parse(await response.json()),
-            );
+            for (let retries = 0; ; retries++) {
+                const result = await this.request(
+                    turnId,
+                    "compile",
+                    init,
+                    signal,
+                    async (response) =>
+                        compileResult.parse(await response.json()),
+                );
+                if (result.status !== "RATE_LIMITED" || retries === 2)
+                    return result;
+                const wait = Math.ceil(result.retryAfterSeconds * 1000);
+                if (performance.now() + wait >= retryBefore) return result;
+                await delay(wait, undefined, { signal });
+            }
         } catch (error) {
             signal.throwIfAborted();
             if (error instanceof StudioCallbackRejected) throw error;
