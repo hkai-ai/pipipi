@@ -82,7 +82,18 @@ describe("production Runtime Skill bindings", () => {
     it("ships every locked Skill and binds it in the full production catalog", () => {
         const bindings = createProductionSkillBindings({
             COMPOSED_TASK_ENABLED: "true",
+            MAKER_STUDIO_CALLBACK_BASE_URL: "https://studio.example",
         });
+        expect(
+            [...bindings].find(
+                ([entry]) => entry.id === "maker-app-studio-turn",
+            )?.[1],
+        ).toEqual([
+            expect.objectContaining({
+                name: "maker-app-studio-reader",
+                version: "v4",
+            }),
+        ]);
         const installed = new Set(
             [...bindings.values()].flat().map((ref) => ref.name),
         );

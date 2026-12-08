@@ -37,6 +37,11 @@
             "tree": "91fb47c2392daeacbded43dd44edbc7c21110ef0",
             "sha256": "f70a9298b01ea5c088b164b4463f07611cd29fcb5f01974517720a111600ab5e"
         },
+        "maker-app-studio-reader": {
+            "version": "v4",
+            "source": "repository-local",
+            "sha256": "1256adf4997d67fc434648858c618df9d2d898a3cc1bfdcdd2f89053c7368871"
+        },
         "manga-panels-prompt": {
             "version": "v1",
             "commit": "c93c3e14d3f93a955df8733be1cfdbe2e3055c47",

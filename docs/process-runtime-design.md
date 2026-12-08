@@ -74,7 +74,7 @@ Process Definition、依赖、策略和输出验证都留在 Module 内。生产
 | Process Registry | `find({ id, version })`、`list()` | nominal 校验、重复检测、输入集合复制和二级 Map |
 | Process Attempt Runner | `run({ runId, registration, acceptedInput, attemptNumber?, signal? })` | 取 Registration 自己的或默认超时、AbortSignal、外部取消、公共结果、错误净化和活动日志；同步入口、异步 Worker 与 composed-task 的 Step Run 是它的三个调用方 |
 | Production Process | `defineProductionProcess({ id, environment, enabled?, members?, installedSkills?, build })` 与 `buildProductionRegistrations(options)` | 按环境开关过滤、两阶段构建（先无 Member 的项，再组合项）、Member 精确匹配与启动期拒绝、`context.members` 的 Registry 与 Attempt Runner |
-| Tool-bearing Structured Agent Session | `run({ prompt, tools, maxToolCalls, signal })` → `{ output, modelId?, toolCalls }` | 与无 Tool Session 共享的 `PiSessionSupport`、Tool 名称唯一与白名单、调用计数、超预算中止 Session 和 JSON 解析 |
+| Tool-bearing Structured Agent Session | `run({ prompt, images?, tools, maxToolCalls, signal })` → `{ output, modelId?, toolCalls }` | Process 受控下载、解码后可附 PNG 或 WebP 的 Base64 数据；有图时要求模型支持图片输入。会话禁用 Pi 内置 Tool，仅启用显式注册且名称唯一的自定义 Tool，拒绝与内置 Tool 同名。保留调用计数、超预算中止与 JSON 解析 |
 | Process Tool Runtime | `createProcessToolRuntime({ specs, registry, attemptRunner, owner })`、`invoke({ toolName, input, parentRunId, invocation, signal })` | composed Process Agent 与 Interactive Agent 共用的精确 allow-list、由 Process `inputSchema` 推导的 JSON Schema、稳定子 Run identity、Attempt 执行与净化结果 |
 | Process Tool Set | `createProcessToolSet({ members, registry, attemptRunner })`、`bind({ runId, signal, runActivity, budget })` | composed-task 专属的 Step 串行化、步数与付费步数预算、活动和 Step 记账投影 |
 | Process Run Activity Logging | `runActivity(name, operation)` 与 `ProcessRunLogSink` | 活动声明检查、Attempt 关联、单调顺序、耗时、结果净化和 best-effort 输出 |
@@ -354,7 +354,7 @@ Interface 提供足够 Depth。
 
 ### 有界输出大小
 
-Registration 可在构造时固定 `outputMaxBytes`，默认 262,144 字节，最大 28,000,000 字节。当前生产目录没有 Process 使用该特例。此参数不进入产品输入；未设置时输出大小与错误行为不变。
+Registration 可在构造时固定 `outputMaxBytes`，默认 262,144 字节，最大 28,000,000 字节。`maker-app-studio-turn/v1` 为回合的文字答复和已编译文件差异预留 1,048,576 字节，执行时限为 600 秒。此参数不进入产品输入；未设置时输出大小与错误行为不变。
 
 角色表情包 v2 的每格动作、位置、道具与可见反差由唯一 scene 字段拥有，图片编译只投影一次；准确文字与角色绑定独立保留。在同一次 Planning Activity 内由一个 Pi Agent 搜梗、构思及自检，搜索失败直接原创；不启动独立复核。JSON格式、可定位结构或配字错误共用一次修正机会，并共享 Registration 截止时间和调用预算；通过完整业务校验后进入 Rendering Activity。请求级观测只记录搜索结果、净化原因码、耗时与调用次数，Sink 失败不改变执行。v4 的可恢复连接错误和有限字段修正共享原模型预算；结果未知的生图绑定 runId，仅查询原图或已受理的 Job。精确合同见 [角色表情包](processes/common/character-emoji/README.md)。
 

@@ -137,6 +137,10 @@ const WORKER_OBSERVATION = {
 
 it("完整生产目录按最长 2400 秒母版预算检查 Worker 租约", async () => {
     const environment = {
+        COMPOSED_TASK_ENABLED: "true",
+        MAKER_STUDIO_CALLBACK_BASE_URL: "https://studio.example",
+        MAKER_STUDIO_CALLBACK_SHARED_SECRET:
+            "studio-offline-construction-secret",
         CRT_BUSINESS_API_BASE_URL: "https://business.example",
         DATABASE_URL,
         REDIS_URL,

@@ -1,28 +1,34 @@
-/**
- * 带 Tool 的 Structured Agent Session：每次请求只挂载调用方显式传入的 Tool，
- * 对调用次数设硬上限，最终仍只接受一段 JSON 文本作为结果。
- *
- * 与 `PiStructuredAgent` 的差别只有 Tool 表面。Pi 的内置 Tool（read、bash、edit、
- * write）始终不启用；Tool 能做什么由调用方在 `execute` 里决定，本文件只保证
- * 名称唯一、只有列出的 Tool 可见，以及超过预算后 Session 被中止。
- */
+/** 创建仅挂载显式自定义 Tool 的请求级 Pi 会话，接收文本与受控图片并限制调用次数。 */
 
 import type { ToolDefinition } from "@earendil-works/pi-coding-agent";
 import { AgentExecutionFailure, agentExecutionDiagnostic } from "./failure.js";
 import { parseAgentJson } from "./pi.js";
 import {
+    type PiImage,
     type PiSessionOptions,
     PiSessionSupport,
+    promptSession,
     withAbortableSession,
 } from "./session.js";
-import { promptPi } from "./trace.js";
 
 const toolNamePattern = /^[a-z][a-z0-9_]{0,63}$/;
+
+const builtinToolNames = new Set([
+    "read",
+    "write",
+    "edit",
+    "bash",
+    "ls",
+    "find",
+    "grep",
+    "powershell",
+]);
 
 export type PiTooledAgentOptions = PiSessionOptions;
 
 export type TooledAgentRequest = Readonly<{
     prompt: string;
+    images?: readonly PiImage[];
     /** The complete Tool surface for this request; nothing else is enabled. */
     tools: readonly ToolDefinition[];
     /** Hard ceiling on Tool calls; the Session is aborted once it is crossed. */
@@ -86,6 +92,7 @@ export class PiTooledAgent {
 
         const session = await this.#support
             .open({
+                noTools: "builtin",
                 customTools: guardedTools,
                 tools: [...names],
             })
@@ -99,14 +106,7 @@ export class PiTooledAgent {
             void session.abort();
         };
         return withAbortableSession(session, request.signal, async () => {
-            await promptPi(session, request.prompt, {
-                expandPromptTemplates: false,
-            }).catch((error: unknown) => {
-                throw new AgentExecutionFailure(
-                    agentExecutionDiagnostic(error, "request"),
-                    error,
-                );
-            });
+            await promptSession(session, request.prompt, request.images);
             if (budgetExceeded) throw new ToolCallBudgetExceeded();
             return Object.freeze({
                 output: parseAgentJson(session.messages),
@@ -128,6 +128,9 @@ function toolNames(tools: readonly ToolDefinition[]): readonly string[] {
             !toolNamePattern.test(tool.name)
         ) {
             throw new Error("Tool name is invalid");
+        }
+        if (builtinToolNames.has(tool.name)) {
+            throw new Error(`Tool "${tool.name}" is reserved`);
         }
         if (names.has(tool.name)) {
             throw new Error(`Tool "${tool.name}" is duplicated`);

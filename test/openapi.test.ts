@@ -22,6 +22,8 @@ afterEach(async () => {
 const fullRegistry = createProductionRuntime({
     CRT_BUSINESS_API_BASE_URL: "https://business.example",
     COMPOSED_TASK_ENABLED: "true",
+    MAKER_STUDIO_CALLBACK_BASE_URL: "https://studio.example",
+    MAKER_STUDIO_CALLBACK_SHARED_SECRET: "studio-offline-construction-secret",
 }).registry;
 
 const templateV4Draft = JSON.parse(
@@ -50,6 +52,23 @@ const validInputs: Readonly<Record<string, Record<string, unknown>>> = {
             },
         ],
         idea: "给云撑伞",
+    },
+    "maker-app-studio-turn/v1": {
+        turnId: "cm0123456789abcdefghijklm",
+        app: { appId: "app", slug: "demo", title: "示例" },
+        message: "应用有哪些文件？",
+        history: [],
+        workspaceSummary: {
+            vendorVersion: "v1.1.0",
+            fileCount: 1,
+            totalBytes: 9,
+        },
+        limits: {
+            maxNewAssets: 0,
+            maxCompiles: 6,
+            maxVisualChecks: 0,
+            maxUsdCents: 200,
+        },
     },
     "composed-task/v1": {
         goal: "为雨天旧书店做一张安静的海报",

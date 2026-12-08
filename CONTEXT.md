@@ -46,13 +46,14 @@ Pipipi 提供 Agent 运行环境（harness）和场景 skill。Process Registrat
 
 ## 当前能力
 
-生产 catalog 当前登记二十七个精确版本，其中 `composed-task/v1` 默认关闭：
+生产 catalog 当前登记二十八个精确版本，其中 `composed-task/v1` 与 `maker-app-studio-turn/v1` 默认关闭：
 
 | 场景 | Business Process | 输入 | 输出 | 实现选择 |
 | --- | --- | --- | --- | --- |
 | `memebuy` | `template-from-image/v1` | `{ imageUrl, note? }` | `{ template }` | 受控下载与真实视觉附件；无 Tool Agent 编译并验证 Gallery v2 草稿，不生图、不入库 |
 | `memebuy` | `template-master/v2` | `{ imageUrl, operation, transparent, watermarkNote?, template? }` | `{ preparedImage, master }` | 显式单次修图（`transparent_only` / `remove_watermark` / `extract_from_photo`）；调用 `gpt-image-2.6-sunburst`（`quality=medium`）与原生 `background`，仅执行确定性 PNG/尺寸/透明像素校验，无 LLM 二次校验、不重试 |
 | `memebuy` | `template-master/v1` | 原图、预算，以及 `sourceRunId`（直读同 caller 上游产物）或兼容直传 v4 草稿、原图状况与可选 `sourceTexts`（二选一） | 母版 PNG 与校验报告 | 受理阶段按 caller 校验并快照上游产物；干净且未触发权威逐字文字冲突的平面稿直接用原图，轻档零模型调用，抠底失败可保留背景。中档修复、重档重绘后执行模型校验；预算耗尽时可返回文字差异类别 |
+| `memebuy` | `maker-app-studio-turn/v1` | 回合元数据、创作请求、历史与可选风格参考图 | 答复、QA 与执行证据；有已通过编译的变更时附补丁与哈希 | 按需生成透明素材并推送入库，在回合内存中编辑，从最后一次成功编译的快照交付差异。工具共享调用与费用预算，编译与生图分别限额。Agent 硬熔断、自停或最终答复未通过校验时可交付该快照 |
 | `memebuy` | `product-remix/v1` | 原印花 URL、可选 0–9 张参考图 URL、编辑意图、可选尺寸与预算上限 | `{ image, modelName, resolvedTier }` | 单层视觉基准；无 Tool Agent 加载固定 Runtime Skill 自动分档（`light` / `medium` / `heavy`）、执行多图编辑与 VLM 质检闭环，硬超时 660 秒，严禁回显输入图 URL |
 | `common` | `minimal-zine-poster/v1` | `{ brief: string, text?: string }` | `{ prompt, recipe, interpretation, image }` | 无 Tool Agent 编译固定 Runtime Skill；Poster Rendering Capability 复用内部图片服务生成并持久化图片 |
 | `common` | `crt-interface-image/v1` | `{ sourceImageUrl, palette, aspectRatio }` | `{ aspectRatio, image }` | 无 Tool Agent 编译固定 Runtime Skill；CRT Rendering Capability 用公网 HTTPS 参考图执行 FAL GPT Image 2 编辑、后处理并持久化 PNG |
@@ -111,6 +112,8 @@ Run Observation Module 同时服务同步 API 和异步 Worker。Run Record 与�
 Agent 只获得 Registration 固定绑定的 Runtime Skill 与窄 Tool。海报、CRT 和新闻图片 Agent 没有 Tool，只编译待校验计划；`character-emoji/v2` 的 Pi Agent 默认无 Tool，仅服务端识别到明确检索或近期事实要求时开放 `search_memes` Tool，由其内部调用固定 DeepSeek Responses 原生 `web_search`，首轮接收服务端挑选的本地短卡，允许无需搜索直接提交经校验的改编或原创方案；开放工具后按需搜索，搜索失败直接原创；`composed-task` 的 Planner Agent 只获得 allow-list 中其他 Process 的 Step Tool，每个 Step 仍经 Member Registration 自己的校验、幂等键和错误净化。Agent 不获得 Shell、文件读写、代码编辑或任意远程工具。Runtime Skill 随应用发布，调用方不能选择、增加或排序。
 
 图片 Process 的模型、FAL、OSS、证据和保留策略由服务端 Adapter 与部署环境拥有。产品只提交业务字段并接收图片引用。真实模型、存储和付费验收必须显式运行，凭证与敏感内容不进入日志、正式输出或证据。
+
+Studio 允许 Agent 在单个应用的内存工作区读取、写入和删除获准的源码文件。每轮最多 32 个文件、单文件 128 KiB、合计 512 KiB。宿主文件系统、Shell 和依赖安装均在工具权限之外。素材工具通过固定模型网关生图，并向该回合鉴权回调推送字节。入库暂不可用只影响当前素材。回调鉴权失败或回合已终止时，停止整轮交付。
 
 ## 当前不做
 

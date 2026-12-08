@@ -211,7 +211,7 @@ curl -X POST http://127.0.0.1:4300/execute \
 | `src/process-runtime/result.ts` | 定义 Process Run 的成功/失败结果类型（`ProcessRunResult`）与公开错误码，提供失败结果构造函数 |
 | `src/process-runtime/index.ts` | process-runtime 模块的公开导出入口，收拢 Attempt/Registry/Registration/Runner/Records/日志/结果类型 |
 | `src/agent-runtime/catalog.ts`、`pi.ts`、`skills.ts` | 多个流程共用的启动期 Skill 完整性与版本 Catalog、Pi provider 配置和 Runtime Skill 精确加载 |
-| `src/agent-runtime/session.ts`、`structured.ts`、`tooled.ts` | 请求级 Pi Session 的共享支撑（选项校验、Skill 注入、模型选择、内存 Session），以及建立在它之上的无 Tool Structured Agent Session 与带 Tool 白名单和调用预算的 Tool-bearing Session |
+| `src/agent-runtime/session.ts`、`structured.ts`、`tooled.ts` | 请求级 Pi Session 的共享支撑（选项校验、Skill 注入、模型选择、内存 Session），以及建立在它之上的无 Tool Structured Agent Session 与带 Tool 白名单和调用预算的 Tool-bearing Session；两者共用文本与受控图片附件的传入逻辑 |
 | `src/agent-runtime/process-tools.ts` | 受限 Agent 共用的精确 Process Tool allow-list、Schema 推导、稳定子 Run identity、Attempt 执行和净化结果；预算与账本留在调用方 Module |
 | `src/agent-conversations/` | Agent Registration/Registry、多轮 Conversation/Turn、owner-scoped 图片 Resource Resolver、准确 Process Tool allow-list、内存/PostgreSQL Tool Ledger、跨 Worker 预算与 after-commit、Pi Interactive Agent、caller 操作级幂等、原子顺序、分页、删除/过期与分批清理、Context Assembly、内存/PostgreSQL Store、Turn Outbox、BullMQ Queue/Worker、Dispatcher、Reconciler 和读取时资源投影 |
 | `src/agents/` | 显式 production Agent catalog（当前为空，原 `design-assistant/v1` 已下线）、Conversation 保留期常量与 PostgreSQL 活动 revision 完整性检查 |
@@ -447,7 +447,7 @@ npm run check:deployment-env -- api
 - `.env.example` 把 `PROCESS_TIMEOUT_MS` 设为 `240000`，用于同时容纳 CRT edit 和 finalizer 的受控发布形状；未设置变量时，代码默认值仍为 `30000`。
 - Secret 只由本地 `.env` 或部署平台注入。日志和错误响应不得包含凭证、Base URL、远端正文或模型错误。
 
-`defineProcessRegistration` 的 `outputMaxBytes` 是服务端构造选项，默认 262,144 字节，上限 28,000,000；当前生产目录没有 Process 使用大输出。不得让产品请求覆盖该预算。新增大输出同时检查 HTTP、持久化、调用方加密交接与列表加载；完整目录 Worker 租约须超过最长 Process。
+`defineProcessRegistration` 的 `outputMaxBytes` 是服务端构造选项，默认 262,144 字节，上限 28,000,000；`maker-app-studio-turn/v1` 为已编译补丁和答复预留 1,048,576 字节输出。不得让产品请求覆盖该预算。新增大输出同时检查 HTTP、持久化、调用方加密交接与列表加载；完整目录 Worker 租约须超过最长 Process。
 
 ## 测试策略
 

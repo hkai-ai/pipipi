@@ -21,7 +21,7 @@ Pi SDK 固定为 `@earendil-works/pi-coding-agent@1.5.2`，依赖树由 `package
 
 部署预检和启动过程都通过 Installed Skill Catalog 校验全部本地 Runtime Skill，并按准确名称和版本向各 Agent 提供绑定。生产请求到达后，production catalog 精确找到 Process Registration；Registration 执行业务定义；需要模型任务时调用窄 Agent Interface；Pi Adapter 只加载已绑定的 Runtime Skill，并只提供代码中显式配置的 Tool；Registration 再校验结果并决定是否调用 Business Capability。Runtime Skill 影响模型如何完成任务，不拥有流程、权限或副作用。
 
-会话创建时，Pi Adapter 把本次绑定且通过校验的 Skill 正文加入系统提示，并通过 `session.resourceLoader.getSkills().skills` 提供同一份绑定清单。模型从第一轮就收到完整指令。业务请求中的 `/skill:名称` 按普通文本处理。
+会话创建时，Pi Adapter 把本次绑定且通过校验的 Skill 正文加入系统提示，并通过 `session.resourceLoader.getSkills().skills` 提供同一份绑定清单。模型从第一轮就收到完整指令。会话禁用 SDK 对项目和 Agent 目录中 `APPEND_SYSTEM.md` 的自动发现。业务请求中的 `/skill:名称` 按普通文本处理。
 
 ### 当前生产流程定位
 
@@ -151,6 +151,8 @@ CRT Runtime Skill 是 `TaiT-tt/tait-crt-interface-skill` 在 commit `972a99bc85f
 三个新闻图片 Runtime Skill 来自同一本地来源包的三个固定快照。语义名称分别描述人物叙事碑式封面、淡彩绘本和原质人文主义；各 `SOURCE.md` 记录哈希、脚本权限和适配差异。生产不执行来源脚本、不读取任意文件，也不直接调用图片模型。来源没有许可证声明，因此正式发布前必须解除 `NOASSERTION` 门禁。
 
 只读 Installed Skill Catalog 已实现；它管理随应用发布的本地安装事实，不负责取得来源。若后续要把多个外部来源自动化为生产快照，可新增开发期 `Skill Installer`，把 path、Git 或 archive URL 解析为经过验证、带固定 revision 和 digest 的本地快照，再更新代码定义的安装项。Installer 不进入 `/execute` 请求路径；这一开发期 Installer 仍是提案。
+
+Studio 工作区问答、素材生成与编辑编译的本地 v4 候选由 Pipipi 编写，SHA-256 随镜像验证，正式发布前需补齐团队版本来源。[Studio Skill 来源记录](../.pi/skills/maker-app-studio-reader/SOURCE.md)
 
 ## 更新与回滚
 

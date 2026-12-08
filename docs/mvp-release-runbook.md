@@ -276,6 +276,10 @@ server {
 
 以上片段不包含证书和身份认证。生产入口必须按“发布边界”接入现有可信网关、mTLS 或 `auth_request`，不能直接匿名开放。只允许外部访问 SSH、HTTP 跳转和 HTTPS；阻止公网访问 `4300` 以及 Business API 的内部端口。
 
+#### Studio 回合回调
+
+在 API 和 Process Worker 配置同一 `MAKER_STUDIO_CALLBACK_BASE_URL`（Memebuy 源站）与 `MAKER_STUDIO_CALLBACK_SHARED_SECRET`（与 Memebuy 约定的至少 32 字节 Bearer 密钥）。两项均留空时跳过此 Process，配置不完整时启动失败。素材生成使用已配置的共享模型网关凭证，网关须支持 gpt-image-1.5 的生成和编辑接口。无共享网关凭证时，Agent 仍可读取、编辑和编译工作区。Studio 的 600 秒回合经异步入口提交、轮询结果。[Studio 发布门禁](processes/memebuy/maker-app-studio-turn/README.md)
+
 #### 同步模板请求的网关超时
 
 `template-from-image/v1` 的 Registration 执行上限为 480 秒，Memebuy 模板调用等待 600 秒。承载该流程的 `location = /execute` 显式设置 `proxy_read_timeout 540s;`，让 Process 先结束，再由网关、调用方依次兜底。上面的 300 秒通用示例不能直接用于模板请求；调整流程预算时同步检查整条链路。
