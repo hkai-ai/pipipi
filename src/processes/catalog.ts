@@ -16,6 +16,7 @@ import {
 } from "./character-emoji/production.js";
 import { composedProduction } from "./composed/production.js";
 import { crtProduction } from "./crt/production.js";
+import { studioProduction } from "./maker-app-studio/production.js";
 import {
     narrativeMonumentProduction,
     paleWatercolorProduction,
@@ -82,6 +83,7 @@ export const productionCatalog: readonly ProductionProcess[] = Object.freeze([
     printDesignProduction,
     templateMasterProduction,
     templateMasterV2Production,
+    studioProduction,
     composedProduction,
 ]);
 

@@ -155,7 +155,10 @@ export class OpenAIImageGenerationClient {
         };
     }
 
-    async generate(request: GenerateImageRequest): Promise<GeneratedImage> {
+    async generate(
+        request: GenerateImageRequest,
+        options?: { onDispatch?: () => void },
+    ): Promise<GeneratedImage> {
         const prompt = request.prompt.trim();
         if (!prompt) throw new Error("GPT image prompt is required");
 
@@ -166,6 +169,8 @@ export class OpenAIImageGenerationClient {
             ? AbortSignal.any([request.signal, timeoutSignal])
             : timeoutSignal;
 
+        signal.throwIfAborted();
+        options?.onDispatch?.();
         let response: Response;
         try {
             response = await this.#fetch(
@@ -204,7 +209,7 @@ export class OpenAIImageGenerationClient {
 
     async edit(
         request: EditImageRequest,
-        options?: { singleDispatch: true; onDispatch?: () => void },
+        options?: { singleDispatch?: true; onDispatch?: () => void },
     ): Promise<GeneratedImage> {
         const prompt = request.prompt.trim();
         if (!prompt) throw new Error("GPT image prompt is required");

@@ -60,10 +60,12 @@ COPY --chown=node:node .pi/skills/print-design-template-compiler ./.pi/skills/pr
 COPY --chown=node:node .pi/skills/template-master-method ./.pi/skills/template-master-method
 COPY --chown=node:node .pi/skills/product-remix-method ./.pi/skills/product-remix-method
 
+COPY --chown=node:node .pi/skills/maker-app-studio-reader ./.pi/skills/maker-app-studio-reader
+
 USER node
 # 在成品镜像内校验全部固定 Skill（含可选 Process），不访问外部服务。
 RUN --network=none node --input-type=module --eval \
-    "import { createProductionSkillBindings } from './dist/app/runtime-skills.js'; createProductionSkillBindings({ COMPOSED_TASK_ENABLED: 'true' });"
+    "import { createProductionSkillBindings } from './dist/app/runtime-skills.js'; createProductionSkillBindings({ COMPOSED_TASK_ENABLED: 'true', MAKER_STUDIO_CALLBACK_BASE_URL: 'https://studio.invalid' });"
 EXPOSE 4300
 
 HEALTHCHECK --interval=30s --timeout=3s --start-period=5s --retries=3 \

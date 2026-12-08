@@ -169,6 +169,10 @@ npm run accept:news-image-business
 
 `Production CI/CD` 的 Pull Request Job 不运行该付费验收，默认生产发布也直接跳过。显式把 Repository Variable `NEWS_IMAGE_ACCEPTANCE_ENABLED` 设为 `true` 后，`main` 候选只有修改新闻图片 Runtime Skill、共享 Agent Runtime、新闻图片 Process、图片 Business API、OSS/模型依赖或相关部署资源时，才进入 required-reviewer 管理的 `news-image-acceptance` Environment；批准后对同一 `github.sha` 运行验收，成功才允许生产部署。其他改动跳过该 Job。
 
+## Maker Studio 工作区问答与编辑
+
+在仓库根目录运行 `npm test -- test/maker-app-studio*.test.ts`，脚本化 Agent 通过假回调读取基线文件并报告步骤。素材用例通过本地代理响应与 Memebuy 回执验证图片快检、同键重推、单张估价与预算收尾。问答与编辑用例覆盖 UTF-8 字节边界、工具权限、编译额度、补丁与哈希的对应关系，以及末次写入的补编与回退。[Studio 回合与真实验收条件](processes/memebuy/maker-app-studio-turn/README.md)
+
 ## 组合任务 Process
 
 `composed-task/v1` 当前没有脚本化的真实模型验证；确定性测试见 [`processes/common/composed-task/`](processes/common/composed-task/)。人工验证会调用模型、可能触发付费图片生成并写入对象存储，只在受控环境执行：设置 `COMPOSED_TASK_ENABLED=true`、Pi 模型凭证和 Business API 地址启动服务，再向 `POST /execute` 提交 [`api.md`](api.md#processcomposed-taskv1) 中的示例请求。判据是响应 `steps` 与活动日志中 `<runId>.<step>` 的 Step 时间线一致，且 `result` 逐字取自成功步骤。

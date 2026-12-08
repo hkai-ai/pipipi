@@ -1,6 +1,12 @@
-import { mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import {
+    mkdirSync,
+    mkdtempSync,
+    readdirSync,
+    rmSync,
+    writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import {
     type CreateAgentSessionOptions,
     type CreateAgentSessionResult,
@@ -203,6 +209,42 @@ describe("structured Pi Agent", () => {
 });
 
 describe("Pi SDK session isolation", () => {
+    it.each([".pi", "agent"])(
+        "会话系统提示忽略 %s 目录的 APPEND_SYSTEM.md",
+        async (source) => {
+            const cwd = mkdtempSync(join(tmpdir(), "pipipi-prompt-"));
+            try {
+                mkdirSync(join(cwd, source));
+                const marker = "本地附加提示测试标记";
+                writeFileSync(join(cwd, source, "APPEND_SYSTEM.md"), marker);
+                const support = new PiSessionSupport({
+                    cwd,
+                    agentDir: join(cwd, "agent"),
+                    skills: createPosterSkillRefs().map((ref) => ({
+                        ...ref,
+                        path: resolve(ref.path),
+                    })),
+                    instructions: ["固定会话指令"],
+                    provider: "openai",
+                    model: "gpt-5.6-terra",
+                    modelRuntime: await createEmptyModelRuntime(),
+                });
+                const session = await support.open({
+                    noTools: "all",
+                    tools: [],
+                });
+                try {
+                    expect(session.systemPrompt).toContain("固定会话指令");
+                    expect(session.systemPrompt.includes(marker)).toBe(false);
+                } finally {
+                    session.dispose();
+                }
+            } finally {
+                rmSync(cwd, { recursive: true, force: true });
+            }
+        },
+    );
+
     it("ignores local settings and exposes only the supplied Tools without writing sessions", async () => {
         const agentDir = mkdtempSync(join(tmpdir(), "pipipi-pi-settings-"));
         writeFileSync(
@@ -234,7 +276,7 @@ describe("Pi SDK session isolation", () => {
         try {
             for (const tools of [[], [echo]]) {
                 const session = await support.open({
-                    noTools: "all",
+                    noTools: tools.length ? "builtin" : "all",
                     tools: tools.map((tool) => tool.name),
                     customTools: tools,
                 });
@@ -353,13 +395,50 @@ describe("tooled Pi Agent", () => {
         });
         expect(calls).toEqual([{ value: "one" }, { value: "two" }]);
         expect(captured?.tools).toEqual(["run_alpha", "run_beta"]);
-        expect(captured?.noTools).toBeUndefined();
+        expect(captured?.noTools).toBe("builtin");
         expect(captured?.customTools?.map((tool) => tool.name)).toEqual([
             "run_alpha",
             "run_beta",
         ]);
         expect(abort).not.toHaveBeenCalled();
         expect(dispose).toHaveBeenCalledOnce();
+    });
+
+    it("将已解码的 PNG 图片随文本交给模型会话", async () => {
+        const prompt = vi.fn(async () => {});
+        const png =
+            "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAAC0lEQVR4nGNgAAIAAAUAAXpeqz8AAAAASUVORK5CYII=";
+        const agent = new PiTooledAgent({
+            skills: createPosterSkillRefs(),
+            instructions: ["Observe the reference."],
+            modelRuntime: await createEmptyModelRuntime(),
+            sessionFactory: async () =>
+                fakeSessionResult({
+                    prompt,
+                    abort: async () => {},
+                    dispose: () => {},
+                    modelId: "vision-model",
+                    modelInput: ["text", "image"],
+                    messages: [
+                        {
+                            role: "assistant",
+                            content: [{ type: "text", text: "{}" }],
+                            stopReason: "stop",
+                        },
+                    ],
+                }),
+        });
+        await agent.run({
+            prompt: "Observe.",
+            images: [{ data: png, mimeType: "image/png" }],
+            tools: [echoTool("run_alpha", [])],
+            maxToolCalls: 1,
+            signal: new AbortController().signal,
+        });
+        expect(prompt).toHaveBeenCalledWith("Observe.", {
+            expandPromptTemplates: false,
+            images: [{ type: "image", data: png, mimeType: "image/png" }],
+        });
     });
 
     it("aborts the session and fails once the Tool call budget is crossed", async () => {
@@ -428,6 +507,34 @@ describe("tooled Pi Agent", () => {
         expect(dispose).toHaveBeenCalledOnce();
     });
 
+    it.each([
+        "read",
+        "write",
+        "edit",
+        "bash",
+        "ls",
+        "find",
+        "grep",
+        "powershell",
+    ])("拒绝注册与内置工具同名的 %s", async (name) => {
+        const sessionFactory = vi.fn<PiStructuredAgentSessionFactory>();
+        const agent = new PiTooledAgent({
+            skills: createPosterSkillRefs(),
+            instructions: ["Plan with the Tools."],
+            modelRuntime: await createEmptyModelRuntime(),
+            sessionFactory,
+        });
+        await expect(
+            agent.run({
+                prompt: "Go.",
+                tools: [echoTool(name, [])],
+                maxToolCalls: 1,
+                signal: new AbortController().signal,
+            }),
+        ).rejects.toThrow(`Tool "${name}" is reserved`);
+        expect(sessionFactory).not.toHaveBeenCalled();
+    });
+
     it("rejects an empty, duplicated or malformed Tool surface before opening a session", async () => {
         const modelRuntime = await createEmptyModelRuntime();
         const sessionFactory = vi.fn<PiStructuredAgentSessionFactory>();
@@ -492,6 +599,7 @@ function fakeSessionResult(options: {
     dispose: () => void;
     messages: unknown[];
     modelId?: string;
+    modelInput?: readonly ("text" | "image")[];
 }): CreateAgentSessionResult {
     return {
         session: {
@@ -499,7 +607,14 @@ function fakeSessionResult(options: {
             abort: options.abort,
             dispose: options.dispose,
             messages: options.messages,
-            ...(options.modelId ? { model: { id: options.modelId } } : {}),
+            ...(options.modelId
+                ? {
+                      model: {
+                          id: options.modelId,
+                          input: options.modelInput ?? ["text"],
+                      },
+                  }
+                : {}),
         },
     } as unknown as CreateAgentSessionResult;
 }

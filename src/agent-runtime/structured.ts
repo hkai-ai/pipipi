@@ -3,12 +3,13 @@
 import { AgentExecutionFailure, agentExecutionDiagnostic } from "./failure.js";
 import { parseAgentJson } from "./pi.js";
 import {
+    type PiImage,
     type PiSessionFactory,
     type PiSessionOptions,
     PiSessionSupport,
+    promptSession,
     withAbortableSession,
 } from "./session.js";
-import { promptPi } from "./trace.js";
 
 export type PiStructuredAgentSessionFactory = PiSessionFactory;
 
@@ -24,10 +25,7 @@ export type PiStructuredAgentOptions = PiSessionOptions &
 export type StructuredAgentRequest = Readonly<{
     prompt: string;
     signal: AbortSignal;
-    images?: readonly Readonly<{
-        data: string;
-        mimeType: "image/png" | "image/webp";
-    }>[];
+    images?: readonly PiImage[];
 }>;
 
 export type StructuredAgentResult = Readonly<{
@@ -120,25 +118,7 @@ export class PiStructuredAgent {
                     };
                 };
             }
-            const images = request.images?.map((image) => ({
-                type: "image" as const,
-                ...image,
-            }));
-            if (images?.length && !session.model?.input.includes("image")) {
-                throw new AgentExecutionFailure({
-                    stage: "session",
-                    code: "configuration",
-                });
-            }
-            await promptPi(session, request.prompt, {
-                expandPromptTemplates: false,
-                ...(images?.length ? { images } : {}),
-            }).catch((error: unknown) => {
-                throw new AgentExecutionFailure(
-                    agentExecutionDiagnostic(error, "request"),
-                    error,
-                );
-            });
+            await promptSession(session, request.prompt, request.images);
             request.signal.throwIfAborted();
             return Object.freeze({
                 output: parseAgentJson(session.messages),
