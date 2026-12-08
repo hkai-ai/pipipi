@@ -254,7 +254,7 @@ it("三张素材逐张推送，Agent 收到拒审原因并只采用另两张回�
             qaReport: { rounds: 1, compilePassed: true },
             evidence: {
                 toolCalls: 3,
-                modelsUsed: { image: ["gpt-image-1.5"] },
+                modelsUsed: { image: ["gpt-image-2.6-sunburst"] },
             },
         },
         cost: { amount: 0.12, complete: true },
@@ -292,7 +292,7 @@ it("三张素材逐张推送，Agent 收到拒审原因并只采用另两张回�
         expect(JSON.parse(String(init?.body))).toMatchObject({
             background: "transparent",
             output_format: "png",
-            model: "gpt-image-1.5",
+            model: "gpt-image-2.6-sunburst",
             size: "1024x1024",
             n: 1,
         });
@@ -461,7 +461,7 @@ it.each([false, true])(
                           },
                           evidence: {
                               budgetStop: "hard",
-                              modelsUsed: { image: ["gpt-image-1.5"] },
+                              modelsUsed: { image: ["gpt-image-2.6-sunburst"] },
                           },
                       },
                   }
@@ -625,6 +625,7 @@ it.each([401, 403, 409])(
 it.each(["发出前校验失败", "供应商拒绝", "发出后超时"])(
     "单张%s后仍交付下一张素材并按派发结果计费",
     async (failure) => {
+        const report = vi.spyOn(console, "error").mockImplementation(() => {});
         let receipts: ToolResponse | undefined;
         const turn = await studio({
             upload: () => accepted("蘑菇", "b"),
@@ -655,5 +656,19 @@ it.each(["发出前校验失败", "供应商拒绝", "发出后超时"])(
                 { status: "accepted", assetId: "row-b" },
             ],
         });
+        // 生图失败须留痕：供应商报错原文只在日志里，不回给 Agent。
+        const events = report.mock.calls.map(([line]) =>
+            JSON.parse(String(line)),
+        );
+        expect(events).toEqual([
+            expect.objectContaining({
+                event: "maker_studio_asset_generation_failed",
+                model: "gpt-image-2.6-sunburst",
+                dispatched: failure !== "发出前校验失败",
+                ...(failure === "供应商拒绝" ? { status: 400 } : {}),
+            }),
+        ]);
+        expect(events[0].turnId).toEqual(expect.any(String));
+        report.mockRestore();
     },
 );

@@ -34,7 +34,7 @@ export type AssetResult =
           reason: "GENERATION_FAILED" | "CALLBACK_UNAVAILABLE";
       };
 
-const imageModel = "gpt-image-1.5";
+const imageModel = "gpt-image-2.6-sunburst";
 const imageSize = "1024x1024";
 const rendering = {
     model: imageModel,
@@ -103,10 +103,24 @@ export class StudioAssets {
                     : images.generate(request, { onDispatch }),
             );
         } catch (error) {
-            const status =
-                error instanceof OpenAIImageGenerationError
-                    ? error.status
-                    : undefined;
+            const providerError =
+                error instanceof OpenAIImageGenerationError ? error : undefined;
+            const status = providerError?.status;
+            console.error(
+                JSON.stringify({
+                    event: "maker_studio_asset_generation_failed",
+                    turnId,
+                    model: rendering.model,
+                    dispatched,
+                    status,
+                    code: providerError?.code,
+                    requestId: providerError?.requestId,
+                    message: String(
+                        error instanceof Error ? error.message : error,
+                    ).slice(0, 300),
+                    timestamp: new Date().toISOString(),
+                }),
+            );
             if (
                 !dispatched ||
                 (status !== undefined && status >= 400 && status < 500)

@@ -20,13 +20,13 @@ Pi 的硬上限为 44 次工具调用。540 秒自停从回合开始计时，为
 
 ## 素材与费用
 
-`generate_assets` 按请求顺序逐张生成。服务端固定使用共享网关的 `gpt-image-1.5`、1024×1024、中等质量和原生透明 PNG。无参考图走生成，有参考图走编辑。收到的 PNG 要有实际透明和可见的像素。无效成图返回 `INVALID_IMAGE`，仍计入本轮生图费用。
+`generate_assets` 按请求顺序逐张生成。服务端固定使用共享网关的 `gpt-image-2.6-sunburst`、1024×1024、中等质量和原生透明 PNG。无参考图走生成，有参考图走编辑。收到的 PNG 要有实际透明和可见的像素。无效成图返回 `INVALID_IMAGE`，仍计入本轮生图费用。
 
 每张通过快检的图片通过 `POST /maker-studio/turns/{turnId}/assets` 提交。multipart 字段为 `image`、`clientRef`、`label` 和可选的 `group`，含边界的请求体限 4 MiB。每张图分配独立的 `clientRef`。重试时原样重发同键同图。
 
 回执的 `status` 为 `accepted` 时，工具将 `assetId` 和完整 `manifestEntry` 交还 Agent；为 `rejected` 时返回原因 `MODERATION`、`BLOCKED`、`LIMIT` 或 `INVALID_IMAGE`。入库回调持续不可用时，工具将当张标为 `CALLBACK_UNAVAILABLE` 并继续处理下一张。Agent 只采用已接受的条目，可按拒绝原因补画或少用。收到 `LIMIT`、达到采纳上限，或主账本余额不足下一张估价时，工具保留当前批次的回执并返回 `BUDGET_REACHED`，后续生图调用也会收到该提示。仅在工具实际返回过预算提示且模型正常收尾时记录 `budgetStop: "soft"`。
 
-每张成功生成的图按服务端估价 **0.04 USD** 计一次，包括没通过快检或入库审核的图片。单张生图失败时工具返回 `GENERATION_FAILED` 并继续生成下一张。发出前失败或供应商明确以 4xx 拒绝时记零，发出后超时等可能计费的失败记为未知。图片客户端使用独立的临时账本，主账本记录逐张估价及 Agent 自身费用。推送重试复用已生成的字节。已派发生图且整轮无法交付时，回合返回 `DEPENDENCY_FAILURE_AFTER_COMMIT`。
+每张成功生成的图按服务端估价 **0.04 USD** 计一次，包括没通过快检或入库审核的图片。单张生图失败时工具返回 `GENERATION_FAILED` 并继续生成下一张，供应商报错原文只写入 `maker_studio_asset_generation_failed` 日志，不回给 Agent。发出前失败或供应商明确以 4xx 拒绝时记零，发出后超时等可能计费的失败记为未知。图片客户端使用独立的临时账本，主账本记录逐张估价及 Agent 自身费用。推送重试复用已生成的字节。已派发生图且整轮无法交付时，回合返回 `DEPENDENCY_FAILURE_AFTER_COMMIT`。
 
 ## 验证与发布
 
