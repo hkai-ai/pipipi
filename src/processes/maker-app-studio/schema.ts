@@ -45,8 +45,10 @@ export const inputSchema = z.strictObject({
     }),
 });
 
+export const replyMaxLength = 1000;
+
 export const answerSchema = z.strictObject({
-    reply: z.string().trim().min(1).max(1000),
+    reply: z.string().trim().min(1).max(replyMaxLength),
     notes: z.array(z.string()),
 });
 

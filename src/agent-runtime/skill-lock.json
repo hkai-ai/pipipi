@@ -38,9 +38,9 @@
             "sha256": "f70a9298b01ea5c088b164b4463f07611cd29fcb5f01974517720a111600ab5e"
         },
         "maker-app-studio-reader": {
-            "version": "v5",
+            "version": "v6",
             "source": "repository-local",
-            "sha256": "ec51fd24787506d20f63b9727d782a6f8bd9cd0e9e5415bd1786906df0a29aed"
+            "sha256": "c094d5cb23fa8fda01977d1b496adf58869767a8a23113020e02fee689f4b7d5"
         },
         "manga-panels-prompt": {
             "version": "v1",

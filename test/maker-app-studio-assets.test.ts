@@ -8,7 +8,10 @@ import type {
 import { createProcessingApplication } from "../src/api/application.js";
 import { OpenAIImageGenerationClient } from "../src/business-api/openai-image-generation.js";
 import { createProcessExecutor } from "../src/processes/catalog.js";
-import type { AssetResult } from "../src/processes/maker-app-studio/assets.js";
+import {
+    type AssetResult,
+    withMissingAssetNotice,
+} from "../src/processes/maker-app-studio/assets.js";
 import { StudioCallbacks } from "../src/processes/maker-app-studio/callbacks.js";
 import { createStudioRegistration } from "../src/processes/maker-app-studio/registration.js";
 
@@ -190,7 +193,7 @@ async function studio(options: {
     };
 }
 
-it("三张素材逐张推送，Agent 收到拒审原因并只采用另两张回执", async () => {
+it("三张素材逐张推送，Agent 只采用另两张回执，回复末尾列出被拒的素材", async () => {
     const uploads: FormData[] = [];
     let receipts: ToolResponse | undefined;
     const files = {
@@ -248,7 +251,7 @@ it("三张素材逐张推送，Agent 收到拒审原因并只采用另两张回�
     expect(await turn.execute()).toMatchObject({
         status: "succeeded",
         output: {
-            reply: "已处理素材",
+            reply: "已处理素材\n\n以下素材没有加入应用：\n- 辣椒：未通过内容安全审核\n可以调整描述后再发一次。",
             filePatch: { files },
             lastCompiledBundleHash: "compiled-assets",
             qaReport: { rounds: 1, compilePassed: true },
@@ -672,3 +675,19 @@ it.each(["发出前校验失败", "供应商拒绝", "发出后超时"])(
         report.mockRestore();
     },
 );
+
+it("未加入的素材超过八张时只列前八张，回复过长时截断正文保留清单", () => {
+    const missing = Array.from({ length: 10 }, (_, i) => ({
+        label: `素材${i + 1}`,
+        reason: i % 2 ? ("GENERATION_FAILED" as const) : ("BLOCKED" as const),
+    }));
+    const reply = withMissingAssetNotice("好".repeat(1000), missing);
+    expect(reply.length).toBeLessThanOrEqual(1000);
+    expect(reply).toMatch(
+        /^好+…\n\n以下素材没有加入应用：\n- 素材1：未通过内容安全审核\n- 素材2：生成失败\n/,
+    );
+    expect(reply).toContain(
+        "- 素材8：生成失败\n- 另有 2 张\n可以调整描述后再发一次。",
+    );
+    expect(withMissingAssetNotice("完成", [])).toBe("完成");
+});

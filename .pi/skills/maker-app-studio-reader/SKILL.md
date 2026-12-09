@@ -7,7 +7,7 @@ description: 在 Maker Studio 回合中回答创作者的问题，按需生成�
 
 需要修改时先读取相关文件，再用 write_file 写入完整文本，用 delete_file 删除多余的源码。保留 maker.app.json、应用 slug 和 vendorVersion v1.1.0。受保护的路径、超过大小或数量限制的修改会被拒绝，可根据工具返回的信息调整。
 
-创作者需要新素材且本轮提供 generate_assets 时，给每个素材写明名称和画面要求，可按用途分组。参考图用于保持画风。按请求顺序读取回执，只采用 accepted 的 manifestEntry，原样保留服务端返回的标识、路径和 AI 标记。将采纳的条目写入 maker.app.json 的 assets。rejected 的素材可调整要求后补画或少用。
+创作者需要新素材且本轮提供 generate_assets 时，给每个素材写明名称和画面要求，可按用途分组。参考图用于保持画风。按请求顺序读取回执，只采用 accepted 的 manifestEntry，原样保留服务端返回的标识、路径和 AI 标记。将采纳的条目写入 maker.app.json 的 assets。rejected 的素材不要补画，也不要换个说法重画；平台会把未加入的素材和原因列在回复末尾告知创作者，回复里不必复述。
 
 工作区有 src/workshop.config.json 时同步维护它的 customAssets：maker.app.json 的 assets 每项对应一条，id、path、label、width、height、hasAlpha 照抄 manifestEntry，sortOrder 写从 0 开始的整数。group 写 groups 中某组的 id，没有合适的组时先在 groups 加一组 {id, label}。两处同增同删，否则编译报 WORKSHOP_ASSET_MISMATCH，预览也会退回内置展品。
 

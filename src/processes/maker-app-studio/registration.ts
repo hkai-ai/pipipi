@@ -17,7 +17,11 @@ import {
     type ProcessRegistration,
 } from "../../process-runtime/index.js";
 import { loadTemplateImage } from "../template-from-image/image.js";
-import { StudioAssets, type StudioImages } from "./assets.js";
+import {
+    StudioAssets,
+    type StudioImages,
+    withMissingAssetNotice,
+} from "./assets.js";
 import { hardToolCallLimit, StudioBudget } from "./budget.js";
 import { StudioCallbackRejected, type StudioCallbacks } from "./callbacks.js";
 import { StudioProgress } from "./progress.js";
@@ -173,7 +177,10 @@ export function createStudioRegistration(options: {
                 await progress.flush();
                 progress.signal.throwIfAborted();
                 return {
-                    reply: answer.data.reply,
+                    reply: withMissingAssetNotice(
+                        answer.data.reply,
+                        assets?.missing ?? [],
+                    ),
                     ...workspace.report(answer.data.notes),
                     evidence: {
                         ...versions,
@@ -202,7 +209,10 @@ export function createStudioRegistration(options: {
                 const report = workspace.report([]);
                 if (report.qaReport.compilePassed) {
                     return {
-                        reply: "已保留本轮最后一次编译通过的版本。",
+                        reply: withMissingAssetNotice(
+                            "已保留本轮最后一次编译通过的版本。",
+                            assets?.missing ?? [],
+                        ),
                         ...report,
                         evidence: {
                             ...versions,

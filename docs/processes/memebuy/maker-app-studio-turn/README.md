@@ -24,12 +24,12 @@ Pi 的硬上限为 44 次工具调用。540 秒自停从回合开始计时，为
 
 每张通过快检的图片通过 `POST /maker-studio/turns/{turnId}/assets` 提交。multipart 字段为 `image`、`clientRef`、`label` 和可选的 `group`，含边界的请求体限 4 MiB。每张图分配独立的 `clientRef`。重试时原样重发同键同图。
 
-回执的 `status` 为 `accepted` 时，工具将 `assetId` 和完整 `manifestEntry` 交还 Agent；为 `rejected` 时返回原因 `MODERATION`、`BLOCKED`、`LIMIT` 或 `INVALID_IMAGE`。入库回调持续不可用时，工具将当张标为 `CALLBACK_UNAVAILABLE` 并继续处理下一张。Agent 只采用已接受的条目，可按拒绝原因补画或少用。收到 `LIMIT`、达到采纳上限，或主账本余额不足下一张估价时，工具保留当前批次的回执并返回 `BUDGET_REACHED`，后续生图调用也会收到该提示。仅在工具实际返回过预算提示且模型正常收尾时记录 `budgetStop: "soft"`。
+回执的 `status` 为 `accepted` 时，工具将 `assetId` 和完整 `manifestEntry` 交还 Agent；为 `rejected` 时返回原因 `MODERATION`、`BLOCKED`、`LIMIT` 或 `INVALID_IMAGE`。入库回调持续不可用时，工具将当张标为 `CALLBACK_UNAVAILABLE` 并继续处理下一张。Agent 只采用已接受的条目，被拒的素材不补画。被拒或生成失败的素材由流程在回复末尾逐条列出（最多八条，超出的计数），正文过长时截断正文、保留清单。收到 `LIMIT`、达到采纳上限，或主账本余额不足下一张估价时，工具保留当前批次的回执并返回 `BUDGET_REACHED`，后续生图调用也会收到该提示。仅在工具实际返回过预算提示且模型正常收尾时记录 `budgetStop: "soft"`。
 
 每张成功生成的图按服务端估价 **0.04 USD** 计一次，包括没通过快检或入库审核的图片。单张生图失败时工具返回 `GENERATION_FAILED` 并继续生成下一张，供应商报错原文只写入 `maker_studio_asset_generation_failed` 日志，不回给 Agent。发出前失败或供应商明确以 4xx 拒绝时记零，发出后超时等可能计费的失败记为未知。图片客户端使用独立的临时账本，主账本记录逐张估价及 Agent 自身费用。推送重试复用已生成的字节。已派发生图且整轮无法交付时，回合返回 `DEPENDENCY_FAILURE_AFTER_COMMIT`。
 
 ## 验证与发布
 
-[流程实现](../../../../src/processes/maker-app-studio/registration.ts)、[问答与编辑测试](../../../../test/maker-app-studio.test.ts)和[素材测试](../../../../test/maker-app-studio-assets.test.ts)覆盖本地 HTTP 入口、素材回执、参考图、费用、工具保护、编译额度、补编与回退。镜像在非 root、禁网阶段校验固定的 `maker-app-studio-reader@v5` 摘要。正式发布前按[团队版本管理](../../../runtime-skill-versioning.md)补齐来源标签、提交与目录树记录。
+[流程实现](../../../../src/processes/maker-app-studio/registration.ts)、[问答与编辑测试](../../../../test/maker-app-studio.test.ts)和[素材测试](../../../../test/maker-app-studio-assets.test.ts)覆盖本地 HTTP 入口、素材回执、参考图、费用、工具保护、编译额度、补编与回退。镜像在非 root、禁网阶段校验固定的 `maker-app-studio-reader@v6` 摘要。正式发布前按[团队版本管理](../../../runtime-skill-versioning.md)补齐来源标签、提交与目录树记录。
 
 真实验收会产生模型费用并写入 Memebuy。部署素材回调并配置共享模型网关后，在授权回合生成带参考图的素材，核对逐张入库、进度、透明度和实际费用。再要求“把标题改成红色”，核对代码补丁与编译哈希。[启动配置](../../../mvp-release-runbook.md#studio-回合回调)

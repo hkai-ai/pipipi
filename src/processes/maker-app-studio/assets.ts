@@ -21,6 +21,7 @@ import {
     type StudioCallbacks,
 } from "./callbacks.js";
 import type { StudioProgress } from "./progress.js";
+import { replyMaxLength } from "./schema.js";
 
 export type StudioImages = Pick<
     OpenAIImageGenerationClient,
@@ -33,6 +34,40 @@ export type AssetResult =
           status: "rejected";
           reason: "GENERATION_FAILED" | "CALLBACK_UNAVAILABLE";
       };
+
+type RejectedReason = Extract<AssetResult, { status: "rejected" }>["reason"];
+type MissingAsset = { label: string; reason: RejectedReason };
+
+const missingReasonText: Record<RejectedReason, string> = {
+    MODERATION: "未通过内容安全审核",
+    BLOCKED: "未通过内容安全审核",
+    LIMIT: "超出本轮素材数量上限",
+    INVALID_IMAGE: "生成的图片不符合要求",
+    GENERATION_FAILED: "生成失败",
+    CALLBACK_UNAVAILABLE: "生成失败",
+};
+const listedMissingLimit = 8;
+
+/** 未加入的素材由程序写进回复，不依赖模型转述；被拒后不补画，由创作者决定是否改描述再试。 */
+export function withMissingAssetNotice(
+    reply: string,
+    missing: readonly MissingAsset[],
+): string {
+    if (!missing.length) return reply;
+    const lines = missing
+        .slice(0, listedMissingLimit)
+        .map(({ label, reason }) => `- ${label}：${missingReasonText[reason]}`);
+    if (missing.length > listedMissingLimit)
+        lines.push(`- 另有 ${missing.length - listedMissingLimit} 张`);
+    const notice = [
+        "以下素材没有加入应用：",
+        ...lines,
+        "可以调整描述后再发一次。",
+    ].join("\n");
+    const room = replyMaxLength - notice.length - 2;
+    const head = reply.length > room ? `${reply.slice(0, room - 1)}…` : reply;
+    return `${head}\n\n${notice}`;
+}
 
 const imageModel = "gpt-image-2.6-sunburst";
 const imageSize = "1024x1024";
@@ -56,6 +91,7 @@ const asset = Type.Object(
 
 export class StudioAssets {
     modelUsed?: string;
+    readonly missing: MissingAsset[] = [];
     private readonly reference?: {
         bytes: Buffer;
         mimeType: PiImage["mimeType"];
@@ -164,7 +200,7 @@ export class StudioAssets {
             name: "generate_assets",
             label: "生成素材",
             description:
-                "按顺序生成透明 PNG 素材。仅使用 accepted 回执的 manifestEntry；遇到 rejected 可补画或少用。",
+                "按顺序生成透明 PNG 素材。仅使用 accepted 回执的 manifestEntry；rejected 的素材不要补画，平台会把它们列在回复末尾告知创作者。",
             parameters: Type.Object(
                 { assets: Type.Array(asset, { minItems: 1, maxItems: 40 }) },
                 { additionalProperties: false },
@@ -188,6 +224,10 @@ export class StudioAssets {
                             receipt.assetId,
                         );
                     } else {
+                        this.missing.push({
+                            label: request.label,
+                            reason: receipt.reason,
+                        });
                         progress.record("generate_assets", "failed");
                         if (receipt.reason === "LIMIT")
                             return budget.stopAssets(results);
