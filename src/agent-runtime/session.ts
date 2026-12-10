@@ -278,16 +278,14 @@ export class PiSessionSupport {
         this.#modelsPromise ??= (
             this.#models
                 ? Promise.resolve(this.#models)
-                : ModelRuntime.create(
-                      this.#openAIApiKey
-                          ? {
-                                credentials: new InMemoryCredentialStore(),
-                                modelsPath: null,
-                                refreshOnCreate: false,
-                                allowModelNetwork: false,
-                            }
-                          : {},
-                  )
+                : // 服务端进程不得读取宿主 ~/.pi/agent 的 auth.json 与 models.json；
+                  // 非 OpenAI 供应商由 pi-ai 在请求时从环境变量解析密钥。
+                  ModelRuntime.create({
+                      credentials: new InMemoryCredentialStore(),
+                      modelsPath: null,
+                      refreshOnCreate: false,
+                      allowModelNetwork: false,
+                  })
         ).then(async (runtime) => {
             if (this.#openAIBaseUrl) {
                 configureOpenAI(runtime, {

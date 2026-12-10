@@ -737,3 +737,93 @@ describe("Pi session system prompt order and cache key", () => {
         expect(longKey).toMatch(/^[A-Za-z0-9][A-Za-z0-9._:/-]{0,63}$/u);
     });
 });
+
+describe("Pi session host credential isolation", () => {
+    const captureRuntime = async (gateway?: {
+        baseUrl: string;
+        apiKey: string;
+    }) => {
+        let runtime: ModelRuntime | undefined;
+        const support = new PiSessionSupport({
+            skills: createPosterSkillRefs(),
+            instructions: ["x"],
+            ...(gateway
+                ? { gateway, provider: "openai", model: "gpt-5.6-terra" }
+                : {}),
+            sessionFactory: async (options) => {
+                runtime = options.modelRuntime;
+                return fakeSessionResult({
+                    prompt: async () => {},
+                    abort: async () => {},
+                    dispose: () => {},
+                    messages: [],
+                });
+            },
+        });
+        const session = await support.open({
+            noTools: "all",
+            tools: [],
+            customTools: [],
+        });
+        session.dispose();
+        if (!runtime) throw new Error("Model Runtime was not captured");
+        return runtime;
+    };
+
+    for (const [name, gateway] of [
+        ["no gateway key", undefined],
+        [
+            "gateway key",
+            { baseUrl: "https://gateway.example/v1", apiKey: "gw-key" },
+        ],
+    ] as const) {
+        it(`ignores host Pi auth.json and models.json (${name})`, async () => {
+            const home = mkdtempSync(join(tmpdir(), "pipipi-host-pi-"));
+            const saved = {
+                dir: process.env.PI_CODING_AGENT_DIR,
+                key: process.env.ANTHROPIC_API_KEY,
+            };
+            try {
+                writeFileSync(
+                    join(home, "auth.json"),
+                    JSON.stringify({
+                        anthropic: { type: "api_key", key: "host-file-key" },
+                    }),
+                );
+                writeFileSync(
+                    join(home, "models.json"),
+                    JSON.stringify({
+                        providers: {
+                            hostprov: {
+                                baseUrl: "https://host.invalid/v1",
+                                apiKey: "k",
+                                api: "openai-completions",
+                                models: [{ id: "host-model" }],
+                            },
+                        },
+                    }),
+                );
+                process.env.PI_CODING_AGENT_DIR = home;
+                delete process.env.ANTHROPIC_API_KEY;
+                const runtime = await captureRuntime(gateway);
+                expect(runtime.getModel("hostprov", "host-model")).toBe(
+                    undefined,
+                );
+                expect(await runtime.getAuth("anthropic")).toBe(undefined);
+
+                process.env.ANTHROPIC_API_KEY = "env-key";
+                const fromEnv = await runtime.getAuth("anthropic");
+                expect(fromEnv?.auth.apiKey).toBe("env-key");
+            } finally {
+                for (const [name, value] of [
+                    ["PI_CODING_AGENT_DIR", saved.dir],
+                    ["ANTHROPIC_API_KEY", saved.key],
+                ] as const) {
+                    if (value === undefined) delete process.env[name];
+                    else process.env[name] = value;
+                }
+                rmSync(home, { recursive: true, force: true });
+            }
+        });
+    }
+});
