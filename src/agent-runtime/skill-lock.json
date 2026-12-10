@@ -39,7 +39,8 @@
         },
         "maker-app-studio-reader": {
             "version": "v6",
-            "source": "repository-local",
+            "commit": "1c28e54ad745188657ee24c6e7862eee97f99ca4",
+            "tree": "2fdba2de83e0e70bb40d44a896f154636041df7b",
             "sha256": "c094d5cb23fa8fda01977d1b496adf58869767a8a23113020e02fee689f4b7d5"
         },
         "manga-panels-prompt": {
