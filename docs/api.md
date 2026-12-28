@@ -354,6 +354,8 @@ Content-Type: application/json
 
 | 场景 | process | 用途 |
 | --- | --- | --- |
+| `memebuy` | `new-year-gif` | [跨年举牌慢拍](#跨年举牌慢拍) |
+| `memebuy` | `loading-gif` | [单张照片生成加载中动图](#加载中动图) |
 | `memebuy` | `template-master` | 原图与解析结果生成印花母版（轻、中、重分档，逐次对照校验） |
 | `memebuy` | `template-from-image` | 从参考图编译可编辑模板草稿；对接 Memebuy 素材箱提取 Worker，保留 Pipipi 本地测试，尚未部署 |
 | `common` | `minimal-zine-poster` | 生成极简 Zine 海报 |
@@ -1060,6 +1062,34 @@ if (!response.ok || result.status !== "succeeded") {
 CRT 与十一个照片海报的 `v1` 接受可选 `background: auto | transparent | opaque`；省略时保留原行为。背景参数直接传给模型，不追加或改写提示词；CRT 后处理同步变换 alpha。透明成品必须同时存在可见与透明像素；不符合时失败且不自动重绘。该参数进入下游幂等摘要，不能用同一个键切换背景。发布时先部署 Pipipi，再开放 Memebuy 能力声明；本地验证不代表生产已生效。
 
 例如：`{"process":"woodcut-photo-poster","version":"v1","input":{"sourceImageUrl":"https://assets.example.com/photo.png","background":"transparent"}}`。其他 Process 未开放该字段。FAL 参数取值依据 [GPT Image 2 编辑接口](https://fal.ai/models/openai/gpt-image-2/edit/api)。
+
+## 跨年举牌慢拍
+
+`POST /execute` 请求示例
+
+```json
+{"process":"new-year-gif","version":"v1","input":{"sourceImageUrl":"https://assets.example.com/pet.jpg"}}
+```
+
+只接受一张公网 HTTPS 照片直链，地址限制同[加载中动图](#加载中动图)。静态 JPEG、PNG 或 WebP，最大 20,000,000 字节、2400 万像素，短边至少 96 像素。推荐主体清晰的单人或单宠照片。调用会产生图片编辑费用，年份固定为 2026 与 2027，不能传坐标或切换速度。
+
+成功时 `output.image` 返回 `url`、`contentType: "image/gif"`、`width: 640`、`height: 640` 和可选的 `expiresAt`。每轮 24 帧、970 毫秒，无限循环。临时链接到期前须保存 GIF 原始字节。
+
+非法照片返回 `INVALID_INPUT`，派发前服务不可用返回 `DEPENDENCY_FAILURE`。底图无法可靠定位双臂、派发后失败、上传或请求结果不明返回 `DEPENDENCY_FAILURE_AFTER_COMMIT`。整体超时按运行时返回 `PROCESS_TIMEOUT`，可能已有费用，禁止自动补单。
+
+## 加载中动图
+
+`POST /execute` 请求示例
+
+```json
+{"process":"loading-gif","version":"v1","input":{"sourceImageUrl":"https://assets.example.com/photo.jpg"}}
+```
+
+唯一输入 `sourceImageUrl` 必填，使用公网 HTTPS 直链（最长 2048 字符，无凭证、片段、自定义端口或重定向）。仅接收单帧 JPEG、PNG 和 WebP，最大 20,000,000 字节、2400 万像素。按显示方向等比缩小至最长边不超过 960 像素，缩放后短边至少 96 像素。
+
+成功时 `output.image` 为[图片对象](#图片对象)，`contentType` 固定为 `image/gif`，尺寸为单帧宽高，临时链接须在 `expiresAt` 前取回。循环时长 1.83 秒，最多四个主体。调用方应保存原始动图字节。
+
+不合规输入、无法解码或没有合适主体返回 `INVALID_INPUT`。图片拉取、推理或存储准备失败返回 `DEPENDENCY_FAILURE`。上传后结果不明或与图片服务失联时保守返回 `DEPENDENCY_FAILURE_AFTER_COMMIT`，不自动重试。
 
 ## 照片海报
 

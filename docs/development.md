@@ -469,6 +469,14 @@ npm run check:deployment-env -- api
 - 配置样例、项目说明、设计文档和 Runbook 与代码保持一致；
 - 不含 `.env`、真实业务内容、签名 URL、模型过程或其他敏感产物。
 
+## 跨年举牌慢拍
+
+[本地安装与验收](processes/memebuy/new-year-gif/README.md)复用加载动图的 Python 环境，无需加载分割权重或安装系统字体。生产入口从图片网关读取凭证，图片编辑和本地渲染共用当前任务的取消信号。
+
+## 加载中动图
+
+[本地安装与验收](processes/memebuy/loading-gif/README.md)使用固定的 YOLO11s-seg 和独立 Python 环境。`node --import tsx examples/loading-gif.ts <照片路径>` 通过本地两个 HTTP 服务执行，文件代替下载与 OSS，产物保存在 `artifacts/loading-gif/`。常规测试使用内存里的动态 GIF，不下载权重。
+
 ## 照片海报实现
 
 统一错误分类位于 `src/agent-runtime/diagnostics.ts`，照片目录的旧诊断转发入口已删除，实验脚本也直接使用共用 Interface。公共错误、净化词表和工具选择见 [统一诊断](process-runtime-design.md#统一诊断与工具选择)。新增模型活动直接复用共用模块，不再各写一组错误正则或统一吞成空异常。

@@ -17,6 +17,10 @@ import {
 import { composedProduction } from "./composed/production.js";
 import { crtProduction } from "./crt/production.js";
 import {
+    loadingGifProduction,
+    newYearGifProduction,
+} from "./loading-gif/production.js";
+import {
     narrativeMonumentProduction,
     paleWatercolorProduction,
     rawHumanismProduction,
@@ -60,6 +64,8 @@ import { templateMasterProduction } from "./template-master/production.js";
 export const productionCatalog: readonly ProductionProcess[] = Object.freeze([
     posterProduction,
     crtProduction,
+    loadingGifProduction,
+    newYearGifProduction,
     paleWatercolorProduction,
     rawHumanismProduction,
     narrativeMonumentProduction,

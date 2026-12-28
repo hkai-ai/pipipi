@@ -4,6 +4,10 @@
 
 ## 当前能力
 
+[跨年举牌慢拍](docs/processes/memebuy/new-year-gif/README.md) `new-year-gif/v1` 使用单张照片生成毛绒玩偶底图，自动定位双臂并输出 2026 到 2027 的循环 GIF。
+
+[加载中动图](docs/processes/memebuy/loading-gif/README.md) `loading-gif/v1` 接收一张静态照片，使用 YOLO11s-seg 自动定位主体并生成局部虚化、白色加载圈循环转动的 GIF。详见[调用合同](docs/api.md#加载中动图)。
+
 模板制作的新方案默认保留原图的透明区域，明确指定的背景要求优先。背景随方案批准固定，旧方案需重新规划才能匹配原图。
 
 图片预处理后的模板内容支持独立重编译：保留已确认成图，提交本轮模板修改要求，只生成新的 Gallery 草稿供人工审阅。

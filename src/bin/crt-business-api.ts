@@ -4,6 +4,10 @@ import { createCharacterEmojiImageClient } from "../business-api/character-emoji
 import { resolveCrtEvidencePolicy } from "../business-api/crt-evidence.js";
 import { startCrtBusinessApi } from "../business-api/crt-server.js";
 import { createImageGenerationClient } from "../business-api/image-generation-config.js";
+import {
+    createNewYearRenderer,
+    newYearClient,
+} from "../business-api/new-year-gif.js";
 import { createObjectStorageFromEnvironment } from "../business-api/object-storage-config.js";
 import type { GptImageQuality } from "../business-api/openai-image-generation.js";
 import { createPhotoPosterImageClient } from "../business-api/photo-poster-image.js";
@@ -54,6 +58,9 @@ const application = await startCrtBusinessApi(
         characterEmojiImageClient,
         templateRenderer: createTemplateImageRenderer(
             process.env.FAL_KEY ?? "",
+        ),
+        renderNewYear: createNewYearRenderer(
+            newYearClient(process.env, timeoutMs),
         ),
         templateEditor: createTemplateImageEditor(process.env, { timeoutMs }),
         templateStorage:

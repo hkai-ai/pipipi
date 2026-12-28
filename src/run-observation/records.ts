@@ -116,7 +116,7 @@ export function parseProcessRunRecordCursor(
     }
 }
 
-/** 归档保留审批身份与图片摘要，省略成图字节并净化 CRT 来源地址。 */
+/** 归档保留审批身份与图片摘要，省略成图字节并净化 CRT 和加载动图的来源地址。 */
 export function redactProcessRunRecord(
     record: ProcessRunRecord,
 ): ProcessRunRecord {
@@ -135,7 +135,9 @@ export function redactProcessRunRecord(
     }
     const input = content?.input;
     if (
-        record.process !== "crt-interface-image" ||
+        (record.process !== "crt-interface-image" &&
+            record.process !== "loading-gif" &&
+            record.process !== "new-year-gif") ||
         typeof input !== "object" ||
         input === null ||
         Array.isArray(input) ||

@@ -1,5 +1,12 @@
 **
 !Dockerfile
+!renderers/
+!renderers/new-year-gif/
+!renderers/new-year-gif/render.py
+!renderers/loading-gif/
+!renderers/loading-gif/render.py
+!renderers/loading-gif/requirements.txt
+!renderers/loading-gif/MODELS.md
 !package.json
 !package-lock.json
 !tsconfig.json

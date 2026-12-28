@@ -40,6 +40,14 @@
 - 新增 Process 启动变量时，同步异步环境预检的 API/Worker 允许清单与生成脚本的 `agent_keys`；新增独立执行时限时，验证完整生产目录的 Worker 构造，集成测试默认使用 Worker 按目录计算的租约。
 - 文档以中文为主，遵循 `docs/README.md` 的分类、事实来源和写作规范。
 
+## 跨年动图
+
+- 修改 `new-year-gif/v1` 时，双臂位置和轮廓必须从当次底图计算，禁止逐图坐标、未识别时套用默认双手或重复生图。按[本地验收](docs/processes/memebuy/new-year-gif/README.md)检查掌心位移、拒绝缺手输入和循环时长。逐帧验证手掌及数字活动范围外的衣袖、躯干和背景保持静止。
+
+## 加载中动图
+
+- 修改 `loading-gif/v1` 时，由内部图片服务固定分割权重与解释器。使用 YOLO11s-seg，模型选择不进入产品请求。用 [本地验收](docs/processes/memebuy/loading-gif/README.md) 核对背景静止、循环时长和原始 GIF 交付。
+
 ## CRT 图片输入
 
 - `crt-interface-image/v1` 接收公网 HTTPS `sourceImageUrl`。服务端不下载参考图；FAL Adapter 将 URL 原样放入 `image_urls`。完整 URL 不得进入日志或证据，只保存摘要。
