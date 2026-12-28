@@ -36,4 +36,6 @@ Memebuy C 类采用通用 CRT 与照片海报 Process 的背景合同；背景�
 
 `template-from-image/v3` 生成运行语义 V4 的[印花拆解候选](template-from-image/print-design-v4.md)；旧 v1/v2、历史运行和冻结模板不切换。
 
+[`photo-animation/v1`](photo-animation/README.md) 把一张照片做成循环 GIF，供 Memebuy 动图模板使用。
+
 [`product-remix/v1`](product-remix/README.md) 面向 Memebuy「商品做同款」（`kind = "product.remix"`），推荐经异步 `/process-runs` 提交：以 `sourceImageUrl` 为单层视觉与版式基准，结合可选 `referenceImageUrl` 或 0–9 张有序 `referenceImageUrls` 与 `userText`，在 `budget: { maxAttempts, maxUsd }` 与 `660` 秒硬超时约束下自动分档（`light` / `medium` / `heavy`）、执行多图编辑与 VLM 质检闭环，并在通过后上传至受控对象存储。接口字段与 URL 红线见[商品做同款接口](../../api.md#商品做同款product-remixv1)。

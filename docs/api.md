@@ -212,6 +212,10 @@ Memebuy 通过 `POST /process-runs` 提交 `maker-app-studio-turn/v1`，传入�
 - **跳档与轻档语义**：原图权威 `source.texts` / `sourceTexts` 与模板默认文字存在排版非等价冲突时，直接跳档重绘（不消耗尝试次数）；干净平面稿轻档直接交付原图、零模型调用；独立图形抠底未通过而保留原图背景交付时，返回 `master.backgroundKept: true` 且 `checks.printable.passed: false`。
 - **失败与计费**：全部档位未过返回 `502 MASTER_NOT_ACCEPTED`，次数或已知费用用尽返回 `502 MASTER_BUDGET_EXHAUSTED`（文字失败时 `message` 附括号说明，未知费用不计入 `maxUsd`），付费后上传失败返回 `502 DEPENDENCY_FAILURE_AFTER_COMMIT`；以上均禁止自动重试。详见[模板母版专题](processes/memebuy/template-master/README.md)。
 
+### 照片动图（photo-animation/v1）
+
+`photo-animation/v1`（`/openapi/processes/photo-animation/v1.json`）接收 `sourceImageUrl` 与 `motion`（`wave` / `nod` / `jump` / `dance`），返回 `{ image: { url, contentType: "image/gif", width: 512, height: 512, expiresAt? } }`。成品固定 9 帧、无限循环、不超过 20 MB。参考图无法读取返回 `INVALID_INPUT`；图片服务明确拒绝返回 `DEPENDENCY_FAILURE`；付费请求发出后的失败返回 `DEPENDENCY_FAILURE_AFTER_COMMIT`，不得直接重放。
+
 ### 商品做同款（product-remix/v1）
 
 `product-remix/v1`（`/openapi/processes/product-remix/v1.json`）：硬超时 **660 秒**，推荐使用异步 `POST /process-runs`。

@@ -111,6 +111,10 @@ const validInputs: Readonly<Record<string, Record<string, unknown>>> = {
     "news-image-narrative-monument/v1": { title: "标题", summary: "摘要" },
     "news-image-pale-watercolor/v1": { title: "标题", summary: "摘要" },
     "news-image-raw-humanism/v1": { title: "标题", summary: "摘要" },
+    "photo-animation/v1": {
+        sourceImageUrl: "https://assets.example.com/source.png",
+        motion: "wave",
+    },
     "photo-doodle-collage/v1": {
         sourceImageUrl: "https://assets.example.com/source.png",
     },
