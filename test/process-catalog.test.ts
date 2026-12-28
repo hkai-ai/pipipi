@@ -69,6 +69,10 @@ const validInputs: Readonly<Record<string, Record<string, unknown>>> = {
     "risograph-album": {
         sourceImageUrl: "https://assets.example.com/source.png",
     },
+    "photo-animation": {
+        sourceImageUrl: "https://assets.example.com/source.png",
+        motion: "wave",
+    },
     "product-remix": {
         sourceImageUrl: "https://assets.example.com/source.png",
         userText: "把文字改成 HAPPY BIRTHDAY",
@@ -141,6 +145,7 @@ describe("Process catalog description", () => {
             "news-image-narrative-monument/v1",
             "news-image-pale-watercolor/v1",
             "news-image-raw-humanism/v1",
+            "photo-animation/v1",
             "photo-doodle-collage/v1",
             "photo-fashion-manga/v1",
             "product-remix/v1",

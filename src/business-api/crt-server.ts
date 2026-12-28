@@ -43,6 +43,7 @@ import {
     parseNewsImage,
     parseNewsImageRenderingResult,
 } from "../processes/news-image/capability.js";
+import { PhotoAnimationError } from "../processes/photo-animation/capability.js";
 import {
     photoPosterImageSchema,
     photoPosterRenderSchema,
@@ -72,6 +73,7 @@ import {
     type GptImageQuality,
     OpenAIImageGenerationError,
 } from "./openai-image-generation.js";
+import { PhotoAnimationService } from "./photo-animation.js";
 import { finalizeTravelPhoto } from "./photo-poster.js";
 import {
     ProductRemixService,
@@ -185,6 +187,10 @@ export async function startCrtBusinessApi(
         storage: options.templateStorage,
     });
     const productRemix = new ProductRemixService({
+        editor: options.templateEditor,
+        storage: options.storage ?? options.templateStorage,
+    });
+    const photoAnimation = new PhotoAnimationService({
         editor: options.templateEditor,
         storage: options.storage ?? options.templateStorage,
     });
@@ -355,6 +361,33 @@ export async function startCrtBusinessApi(
                             error instanceof ProductRemixServiceError
                                 ? error.reason
                                 : "unknown",
+                    },
+                });
+            }
+            return;
+        }
+        if (request.method === "POST" && request.url === "/photo-animations") {
+            const controller = new AbortController();
+            response.once("close", () => {
+                if (!response.writableEnded) controller.abort();
+            });
+            try {
+                const input = JSON.parse(
+                    (await readBody(request, 65_536)).toString("utf8"),
+                );
+                writeJson(
+                    response,
+                    200,
+                    await photoAnimation.render(input, controller.signal),
+                );
+            } catch (error) {
+                writeJson(response, 503, {
+                    error: {
+                        code: "PHOTO_ANIMATION_INCOMPLETE",
+                        reason:
+                            error instanceof PhotoAnimationError
+                                ? error.reason
+                                : "incomplete",
                     },
                 });
             }

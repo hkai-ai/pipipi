@@ -22,6 +22,7 @@ import {
     paleWatercolorProduction,
     rawHumanismProduction,
 } from "./news-image/production.js";
+import { photoAnimationProduction } from "./photo-animation/production.js";
 import {
     crayonProduction,
     dopamineProduction,
@@ -74,6 +75,7 @@ export const productionCatalog: readonly ProductionProcess[] = Object.freeze([
     mangaPanelsProduction,
     memoryChecklistProduction,
     risographAlbumProduction,
+    photoAnimationProduction,
     productRemixProduction,
     characterEmojiProduction,
     characterEmojiV3Production,
