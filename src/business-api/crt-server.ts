@@ -1,6 +1,6 @@
 /** 内部图片 Business API：编排海报、CRT 等图片生成编辑、持久化幂等、成品交付与对象存储。 */
 import { createHash } from "node:crypto";
-import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
+import { mkdir, readFile, rename, unlink, writeFile } from "node:fs/promises";
 import {
     createServer,
     type IncomingMessage,
@@ -38,6 +38,11 @@ import {
     imageBackgroundSchema,
 } from "../processes/image-background.js";
 import {
+    imageSchema as gifImage,
+    inputSchema as gifInput,
+    RenderError,
+} from "../processes/loading-gif/registration.js";
+import {
     type NewsImageGeneration,
     type NewsImageRenderingResult,
     parseNewsImage,
@@ -64,7 +69,9 @@ import {
 import { crtImageDimensions, finalizeCrtImage } from "./crt-finalizer.js";
 import { FalImageGenerationError } from "./fal-image-generation.js";
 import { assertImageBackground } from "./image-background.js";
+import { createGifRenderer } from "./loading-gif.js";
 import { characterEmojiImageModel } from "./magikaru-image-edit.js";
+import type { createNewYearRenderer } from "./new-year-gif.js";
 import type { ObjectStorageCapability } from "./object-storage.js";
 import {
     type EditImageRequest,
@@ -148,6 +155,8 @@ export async function startCrtBusinessApi(
     options: {
         directory: string;
         imageClient: ImageEditClient;
+        renderNewYear?: ReturnType<typeof createNewYearRenderer>;
+        renderGif?: ReturnType<typeof createGifRenderer>;
         photoPosterEdit?: {
             channel: "fal" | "magikaru";
             client: ImageEditClient;
@@ -175,6 +184,11 @@ export async function startCrtBusinessApi(
     listenOptions: { host?: string; port?: number } = {},
 ): Promise<CrtBusinessApi> {
     const directory = options.directory;
+    const gifDirectories = {
+        "loading-gif": join(directory, "loading-gif-results"),
+        "new-year-gif": join(directory, "new-year-gif-results"),
+    };
+    const renderGif = options.renderGif ?? createGifRenderer();
     const posterOutputDirectory = join(directory, "posters");
     const posterResultDirectory = join(directory, "poster-results");
     const photoOutputDirectory = join(directory, "photo-posters");
@@ -200,6 +214,9 @@ export async function startCrtBusinessApi(
     const newsOutputDirectory = join(directory, "news-images");
     const newsResultDirectory = join(directory, "news-results");
     await Promise.all([
+        ...Object.values(gifDirectories).map((path) =>
+            mkdir(path, { recursive: true }),
+        ),
         mkdir(posterOutputDirectory, { recursive: true }),
         mkdir(posterResultDirectory, { recursive: true }),
         mkdir(photoOutputDirectory, { recursive: true }),
@@ -281,6 +298,20 @@ export async function startCrtBusinessApi(
         }
         if (request.method === "POST" && request.url === "/news-images") {
             await generateNewsAsset(request, response);
+            return;
+        }
+        if (
+            request.method === "POST" &&
+            (request.url === "/loading-gifs" ||
+                request.url === "/new-year-gifs")
+        ) {
+            await generateGif(
+                request,
+                response,
+                request.url === "/new-year-gifs"
+                    ? "new-year-gif"
+                    : "loading-gif",
+            );
             return;
         }
         if (request.method === "POST" && request.url === "/photo-posters") {
@@ -611,6 +642,138 @@ export async function startCrtBusinessApi(
             );
         } finally {
             request.off("aborted", abort);
+        }
+    }
+
+    async function generateGif(
+        request: IncomingMessage,
+        response: ServerResponse,
+        kind: keyof typeof gifDirectories,
+    ) {
+        const gifDirectory = gifDirectories[kind];
+        const year = kind === "new-year-gif";
+        const render = year ? options.renderNewYear : renderGif;
+        let input: ReturnType<typeof gifInput.parse>;
+        let key: string;
+        try {
+            input = gifInput.parse(
+                JSON.parse((await readBody(request, 16384)).toString("utf8")),
+            );
+            key = parseIdempotencyKey(
+                singleHeader(request.headers["idempotency-key"]),
+            );
+        } catch {
+            writeJson(response, 400, { error: { code: "INVALID_REQUEST" } });
+            return;
+        }
+        const storage = options.storage;
+        if (!storage || !render) {
+            writeJson(response, 503, { error: { code: "GIF_UNAVAILABLE" } });
+            return;
+        }
+        const digest = sha256(JSON.stringify(input));
+        const claim = await claimTransform(
+            gifDirectory,
+            key,
+            digest,
+            (value) => gifImage.parse(value),
+            kind,
+        );
+        if (claim.kind === "complete") {
+            writeJson(response, 200, claim.result);
+            return;
+        }
+        if (claim.kind !== "claimed") {
+            writeJson(response, claim.kind === "conflict" ? 409 : 503, {
+                error: {
+                    code:
+                        claim.kind === "conflict"
+                            ? "IDEMPOTENCY_CONFLICT"
+                            : "GIF_INCOMPLETE",
+                },
+            });
+            return;
+        }
+        const controller = new AbortController();
+        const abort = () => controller.abort();
+        response.once("close", abort);
+        const signal = controller.signal;
+        let committed = false;
+        const commit = () => {
+            committed = true;
+        };
+        try {
+            if (response.destroyed) controller.abort();
+            signal.throwIfAborted();
+            const bytes = await render(
+                input.sourceImageUrl,
+                signal,
+                key,
+                commit,
+            );
+            const info = await sharp(bytes, {
+                animated: true,
+                limitInputPixels: 960 * 960 * 44,
+            }).metadata();
+            if (
+                info.format !== "gif" ||
+                (info.pages ?? 0) < 2 ||
+                info.loop !== 0 ||
+                !info.pageHeight ||
+                info.width < 96 ||
+                info.width > 960 ||
+                info.pageHeight < 96 ||
+                info.pageHeight > 960 ||
+                (year &&
+                    (info.width !== 640 ||
+                        info.pageHeight !== 640 ||
+                        info.pages !== 24)) ||
+                info.delay?.reduce((a, b) => a + b, 0) !== (year ? 970 : 1830)
+            )
+                throw new RenderError("unavailable");
+            signal.throwIfAborted();
+            commit();
+            const stored = await storage.upload(
+                {
+                    objectKey: `${objectPrefix}/${kind}/${key}.gif`,
+                    bytes,
+                    contentType: "image/gif",
+                    immutableSha256: sha256(bytes),
+                },
+                { signal },
+            );
+            const image = gifImage.parse({
+                url: stored.url,
+                contentType: "image/gif",
+                width: info.width,
+                height: info.pageHeight,
+                ...(stored.urlExpiresAt
+                    ? { expiresAt: stored.urlExpiresAt }
+                    : {}),
+            });
+            await completeTransform(gifDirectory, key, digest, image);
+            writeJson(response, 200, image);
+        } catch (error) {
+            // 跨年模板从派发生图起保留占位，上传或识别失败也不重复计费。
+            if (!committed) await unlink(join(gifDirectory, `${key}.json`));
+            const reason =
+                error instanceof RenderError ? error.reason : undefined;
+            if ((reason === "invalid" && !committed) || reason === "empty") {
+                writeJson(response, 422, {
+                    error: {
+                        code:
+                            reason === "empty" ? "NO_SUBJECT" : "INVALID_PHOTO",
+                    },
+                });
+            } else {
+                writeJson(response, 503, {
+                    error: {
+                        code: committed ? "GIF_INCOMPLETE" : "GIF_UNAVAILABLE",
+                    },
+                });
+            }
+        } finally {
+            response.off("close", abort);
         }
     }
 

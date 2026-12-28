@@ -120,7 +120,7 @@ export function parseProcessRunRecordCursor(
     }
 }
 
-/** 归档净化失败详情与 CRT 来源地址，并剥离签名 URL 查询参数。 */
+/** 归档净化失败详情，以及 CRT、加载动图和跨年动图的来源地址，并剥离签名 URL 查询参数。 */
 export function redactProcessRunRecord(
     record: ProcessRunRecord,
 ): ProcessRunRecord {
@@ -147,7 +147,7 @@ export function redactProcessRunRecord(
     let changed = false;
 
     if (
-        next.process === "crt-interface-image" &&
+        digestedSourceProcesses.has(next.process ?? "") &&
         typeof input === "object" &&
         input !== null &&
         !Array.isArray(input) &&
@@ -188,6 +188,13 @@ export function redactProcessRunRecord(
           }
         : next;
 }
+
+/** 来源照片地址只保留摘要的流程。 */
+const digestedSourceProcesses = new Set([
+    "crt-interface-image",
+    "loading-gif",
+    "new-year-gif",
+]);
 
 const signedUrlFieldNames = new Set([
     "imageUrl",

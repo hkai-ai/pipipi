@@ -1,5 +1,9 @@
 # Memebuy Business Process
 
+[跨年举牌慢拍](new-year-gif/README.md) `new-year-gif/v1` 使用单张照片生成毛绒玩偶底图，自动定位双臂并输出 2026 到 2027 的循环 GIF。
+
+[加载中动图](loading-gif/README.md) `loading-gif/v1` 将一张照片转换为背景静止的循环 GIF。调用端的模板绑定和动图交付需要另行接入。
+
 本页路由 Memebuy 独有的 Business Process。已登记 [`template-from-image/v1`](template-from-image/README.md)：由参考图编译 Gallery v2 可编辑模板草稿，当前对接 Memebuy 素材箱提取 Worker，人工确认后保存草稿；部署与真实页面验收另行完成。
 
 模板编译的模型调用错误复用 [统一诊断](../../process-runtime-design.md#统一诊断与工具选择)，编译、复核与校验活动可以在控制台查看原因；原有合同级诊断和有界修正预算保持不变。 参考图读取归为依赖失败，本地校验的未知程序异常归为内部失败；图片读取公开文案只说明已知失败事实，DNS/Fake-IP 等运维排查不进入公开响应；统一规则见上述诊断文档。

@@ -216,6 +216,34 @@ Memebuy 通过 `POST /process-runs` 提交 `maker-app-studio-turn/v1`，传入�
 
 `photo-animation/v1`（`/openapi/processes/photo-animation/v1.json`）接收 `sourceImageUrl` 与 `motion`（`wave` / `nod` / `jump` / `dance`），返回 `{ image: { url, contentType: "image/gif", width: 512, height: 512, expiresAt? } }`。成品固定 9 帧、无限循环、不超过 20 MB。参考图无法读取返回 `INVALID_INPUT`；图片服务明确拒绝返回 `DEPENDENCY_FAILURE`；付费请求发出后的失败返回 `DEPENDENCY_FAILURE_AFTER_COMMIT`，不得直接重放。
 
+### 跨年举牌慢拍
+
+`POST /execute` 请求示例
+
+```json
+{"process":"new-year-gif","version":"v1","input":{"sourceImageUrl":"https://assets.example.com/pet.jpg"}}
+```
+
+只接受一张公网 HTTPS 照片直链，地址限制同[加载中动图](#加载中动图)。静态 JPEG、PNG 或 WebP，最大 20,000,000 字节、2400 万像素，短边至少 96 像素。推荐主体清晰的单人或单宠照片。调用会产生图片编辑费用，年份固定为 2026 与 2027，不能传坐标或切换速度。
+
+成功时 `output.image` 返回 `url`、`contentType: "image/gif"`、`width: 640`、`height: 640` 和可选的 `expiresAt`。每轮 24 帧、970 毫秒，无限循环。临时链接到期前须保存 GIF 原始字节。
+
+非法照片返回 `INVALID_INPUT`，派发前服务不可用返回 `DEPENDENCY_FAILURE`。底图无法可靠定位双臂、派发后失败、上传或请求结果不明返回 `DEPENDENCY_FAILURE_AFTER_COMMIT`。整体超时按运行时返回 `PROCESS_TIMEOUT`，可能已有费用，禁止自动补单。
+
+### 加载中动图
+
+`POST /execute` 请求示例
+
+```json
+{"process":"loading-gif","version":"v1","input":{"sourceImageUrl":"https://assets.example.com/photo.jpg"}}
+```
+
+唯一输入 `sourceImageUrl` 必填，使用公网 HTTPS 直链（最长 2048 字符，无凭证、片段、自定义端口或重定向）。仅接收单帧 JPEG、PNG 和 WebP，最大 20,000,000 字节、2400 万像素。按显示方向等比缩小至最长边不超过 960 像素，缩放后短边至少 96 像素。
+
+成功时 `output.image` 返回 `url`、`contentType` 固定为 `image/gif`，尺寸为单帧宽高，临时链接须在 `expiresAt` 前取回。循环时长 1.83 秒，最多四个主体。调用方应保存原始动图字节。
+
+不合规输入、无法解码或没有合适主体返回 `INVALID_INPUT`。图片拉取、推理或存储准备失败返回 `DEPENDENCY_FAILURE`。上传后结果不明或与图片服务失联时保守返回 `DEPENDENCY_FAILURE_AFTER_COMMIT`，不自动重试。
+
 ### 商品做同款（product-remix/v1）
 
 `product-remix/v1`（`/openapi/processes/product-remix/v1.json`）：硬超时 **660 秒**，推荐使用异步 `POST /process-runs`。

@@ -111,40 +111,46 @@ describe("JSONL Process Run Record Archive", () => {
         expect(second.nextBefore).toBeUndefined();
     });
 
-    it("replaces a CRT source image URL with a digest", async () => {
-        const directory = await createDirectory();
-        const archive = createJsonlProcessRunRecordArchive({
-            directory,
-            clock: () => new Date("2026-08-11T10:00:00.000Z"),
-        });
+    it.each(["crt-interface-image", "loading-gif", "new-year-gif"])(
+        "replaces a %s source image URL with a digest",
+        async (process) => {
+            const directory = await createDirectory();
+            const archive = createJsonlProcessRunRecordArchive({
+                directory,
+                clock: () => new Date("2026-08-11T10:00:00.000Z"),
+            });
 
-        await archive.store(
-            record({
-                process: "crt-interface-image",
-                content: {
-                    input: {
-                        sourceImageUrl: "https://assets.example.com/source.png",
-                        palette: "经典",
-                        aspectRatio: "4:3",
+            await archive.store(
+                record({
+                    process,
+                    content: {
+                        input: {
+                            sourceImageUrl:
+                                "https://assets.example.com/source.png",
+                            palette: "经典",
+                            aspectRatio: "4:3",
+                        },
+                        output: { aspectRatio: "4:3" },
                     },
-                    output: { aspectRatio: "4:3" },
-                },
-            }),
-        );
+                }),
+            );
 
-        const stored = await readFile(
-            join(directory, "runs-2026-08-11.jsonl"),
-            "utf8",
-        );
-        expect(stored).not.toContain("https://assets.example.com/source.png");
+            const stored = await readFile(
+                join(directory, "runs-2026-08-11.jsonl"),
+                "utf8",
+            );
+            expect(stored).not.toContain(
+                "https://assets.example.com/source.png",
+            );
 
-        const input = (
-            await archive.find("00000000-0000-4000-8000-000000000001")
-        )?.content?.input as Record<string, unknown>;
-        expect(input.sourceImageUrl).toBeUndefined();
-        expect(input.sourceImageUrlSha256).toMatch(/^[0-9a-f]{64}$/);
-        expect(input.palette).toBe("经典");
-    });
+            const input = (
+                await archive.find("00000000-0000-4000-8000-000000000001")
+            )?.content?.input as Record<string, unknown>;
+            expect(input.sourceImageUrl).toBeUndefined();
+            expect(input.sourceImageUrlSha256).toMatch(/^[0-9a-f]{64}$/);
+            expect(input.palette).toBe("经典");
+        },
+    );
 
     it("skips an unreadable line instead of failing the read", async () => {
         const directory = await createDirectory();
