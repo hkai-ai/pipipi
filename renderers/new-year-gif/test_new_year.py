@@ -6,7 +6,7 @@ import unittest
 import cv2 as cv
 import numpy as np
 from PIL import Image, ImageSequence
-from render import Forearm, NoArms, animate, locate
+from render import Forearm, NoArms, animate, bend, locate
 
 
 def puppet(points):
@@ -48,8 +48,7 @@ class NewYearTest(unittest.TestCase):
         with self.assertRaises(NoArms):
             locate(image)
 
-    def test_fixed_sleeve_and_torso(self):
-        # 纹理紧贴掌缘，能发现手臂外侧或下方一同拉伸的情况。
+    def test_forearm_follows_palm(self):
         photo = puppet([(467, 792, 70), (854, 790, 72)])
         rng = np.random.default_rng(72)
         photo = np.clip(
@@ -57,20 +56,27 @@ class NewYearTest(unittest.TestCase):
             0,
             255,
         ).astype(np.uint8)
-        for arm in locate(photo):
-            layer = Forearm(photo, arm)
-            mask = np.zeros(photo.shape[:2], np.uint8)
-            cv.fillPoly(mask, [arm.palm], 1)
-            # 两个方向的最大位移，加上接触阴影和边缘抗锯齿。
-            allowed = cv.dilate(mask, np.ones((66, 25), np.uint8), anchor=(12, 18))
-            for lift in (-38, 0, 9):
-                frame = photo.copy()
-                layer.project(frame, lift)
-                delta = np.any(frame != photo, axis=2)
-                self.assertFalse(delta[allowed == 0].any())
-                self.assertFalse(delta[: arm.shoulder[1]].any())
-                if lift:
-                    self.assertGreater(delta.sum(), 5000)
+        arms = locate(photo)
+        layers = [Forearm(a) for a in arms]
+        self.assertTrue(np.array_equal(bend(photo, layers, (0, 0)), photo))
+        for lift in (-26, 26):
+            frame = bend(photo, layers, (lift, -lift))
+            for layer, d in zip(layers, (lift, -lift)):
+                x, y, r = layer.arm.x, layer.arm.y, layer.arm.radius
+                # 手掌整体平移，不变形。
+                box = np.s_[y - r // 2 : y + r // 2, x - r // 2 : x + r // 2]
+                moved = np.s_[y - r // 2 + d : y + r // 2 + d, box[1]]
+                error = np.abs(frame[moved].astype(int) - photo[box].astype(int))
+                self.assertLess(error.mean(), 2)
+                # 手腕跟随手掌，肩部不动，中间连续过渡且不折叠。
+                column = layer.weight[:, x]
+                self.assertGreater(column[round(y - 0.95 * r)], 0.9)
+                self.assertLess(column[layer.arm.shoulder[1]], 0.02)
+                self.assertLess(np.abs(np.diff(layer.weight, axis=0)).max() * 27, 0.9)
+            top = min(a.shoulder[1] for a in arms) - 12
+            self.assertTrue(np.array_equal(frame[:top], photo[:top]))
+            middle = np.s_[:, 648:672]
+            self.assertTrue(np.array_equal(frame[middle], photo[middle]))
 
     def test_slow_loop(self):
         buf = io.BytesIO()
@@ -86,9 +92,9 @@ class NewYearTest(unittest.TestCase):
         changed = np.any(np.ptp(np.stack(frames), axis=0) > 0, axis=2)
         self.assertFalse(changed[:255].any())
         self.assertFalse(changed[:, :142].any())
-        # 验证两掌中间的躯干和手下方仍可见的袖口，包含编码后的全部帧。
-        self.assertFalse(changed[440:580, 365:452].any())
-        self.assertFalse(changed[575:, :].any())
+        # 验证两臂之间的躯干和画面底边不动，包含编码后的全部帧。
+        self.assertFalse(changed[:, 405:420].any())
+        self.assertFalse(changed[600:, :].any())
         for x in [292, 534]:
             self.assertTrue(changed[460:520, x - 52 : x + 52].any())
         self.assertTrue(np.array_equal(frames[1], frames[-1]))

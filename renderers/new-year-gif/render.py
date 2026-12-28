@@ -1,4 +1,4 @@
-"""从毛绒玩偶底图定位双臂，固定肩部合成跨年慢拍 GIF。"""
+"""从毛绒玩偶底图定位双臂，固定肩部、带动前臂合成跨年慢拍 GIF。"""
 
 import io
 import math
@@ -215,73 +215,40 @@ def palm_edge(lab, point):
 
 
 class Forearm:
-    def __init__(self, photo, arm):
+    """手掌带动整条前臂，位移沿手臂向肩部、沿轮廓向外连续归零，不切开图层。"""
+
+    def __init__(self, arm):
         self.arm = arm
         x, y, r = arm.x, arm.y, arm.radius
-        pad = round(2.2 * r)
-        x0, y0 = max(x - pad, 0), max(y - pad, 0)
-        self.region = np.s_[y0 : y + pad + 1, x0 : x + pad + 1]
-        patch = photo[self.region]
-        h, w = patch.shape[:2]
-        v, u = np.indices((h, w), dtype=np.float32)
-        self.u, self.v = u, v
-        self.dx = u + x0 - x
-        self.dy = v + y0 - y
-        mask = np.zeros((h, w), np.uint8)
-        cv.fillPoly(mask, [arm.palm - [x0, y0]], 1)
-        inside = cv.distanceTransform(mask, cv.DIST_L2, 5)
+        mask = np.zeros((SIDE, SIDE), np.uint8)
+        cv.fillPoly(mask, [arm.outline], 1)
+        cv.fillPoly(mask, [arm.palm], 1)
+        cv.circle(mask, (x, y), r, 1, -1)
         outside = cv.distanceTransform(1 - mask, cv.DIST_L2, 5)
-        sd = blur(inside - outside, 1.4)
-        # 底图只修补一次，补纹理的范围限于原掌心及其边缘。
-        missing = (sd > -9).astype(np.uint8)
-        repair = cv.inpaint(patch, missing, 5, cv.INPAINT_TELEA).astype(np.float32)
-        # 只复用局部细纹，避开含有袖缝或毛色边界的低频信息。
-        texture = cv.cvtColor(patch, cv.COLOR_RGB2GRAY).astype(np.float32)
-        detail = texture - blur(texture, 2.4)
-        scale = np.minimum(1.0, 10 / (blur(np.abs(detail), 3) + 1))
-        grain = (detail * scale)[np.minimum(np.arange(h) + round(r * 0.76), h - 1)]
-        repair = np.clip(repair + np.clip(grain, -19, 19)[:, :, None], 0, 255)
-        self.cover = smooth((sd + 9) / 7)
-        self.plate = (
-            patch.astype(np.float32) + (repair - patch) * self.cover[:, :, None]
-        )
-        self.alpha = smooth((sd + 2.9) / 7.1)
-        # 预乘透明度，避免采样时把袖口颜色拉入掌缘。
-        self.src = patch * self.alpha[:, :, None]
-        self.depth = 3.6 * r
-        self.length = y - arm.shoulder[1]
+        around = smooth(1 - (outside - 0.08 * r) / (1.05 * r))
+        rows = np.arange(SIDE, dtype=np.float32)[:, None]
+        # 掌根以下整体移动，越靠近肩部位移越小。
+        top, wrist = arm.shoulder[1], y - 0.8 * r
+        along = smooth((rows - top) / (wrist - top))
+        self.weight = blur((around * along).astype(np.float32), 0.05 * r)
 
-    def project(self, frame, lift):
-        # 肩部固定，按前臂长度计算俯仰角；袖口始终压在掌根下方。
-        a = self.arm
-        angle = math.asin(lift / self.depth)
-        for _ in range(3):
-            sn, cs = math.sin(angle), math.cos(angle)
-            angle += (lift - self.depth * sn - self.length * (cs - 1)) / (
-                self.depth * cs - self.length * sn
-            )
-        sn, cs = math.sin(angle), math.cos(angle)
-        lateral = (a.x - a.shoulder[0]) * (cs - 1)
-        # 掌面带浅球形深度，只投影掌心层，不从运动区域外采样衣料。
-        z = np.sqrt(
-            np.maximum(
-                0,
-                1 - ((self.dx - lateral) ** 2 + (self.dy - lift) ** 2) / (a.radius**2),
-            )
+    def spot(self, lift):
+        return self.arm.x, round(self.arm.y - 0.67 * self.arm.radius + lift)
+
+
+def bend(photo, arms, lifts):
+    # 按原图位置取权重，迭代反解来源行，手掌保持原有形状。
+    x, y = np.meshgrid(*[np.arange(SIDE, dtype=np.float32)] * 2)
+    field = sum(arm.weight * np.float32(d) for arm, d in zip(arms, lifts))
+    source = y
+    for _ in range(8):
+        source = y - cv.remap(
+            field, x, source, cv.INTER_LINEAR, borderMode=cv.BORDER_REPLICATE
         )
-        u = self.u - lateral
-        v = self.v - lift - (self.dy - lift) * (cs - 1) - sn * 0.16 * a.radius * (z - 1)
-        alpha = cv.remap(self.alpha, u, v, cv.INTER_LINEAR)
-        hand = cv.remap(self.src, u, v, cv.INTER_LINEAR)
-        shade = blur(alpha, a.radius * 0.14)
-        shade = np.roll(shade, (round(a.radius * 0.1), 1), axis=(0, 1))
-        backing = self.plate * (1 - 0.44 * (shade * self.cover)[:, :, None])
-        active = (self.cover > 0) | (alpha > 0)
-        layer = backing * (1 - alpha[:, :, None]) + hand
-        frame[self.region][active] = np.clip(layer[active] + 0.5, 0, 255).astype(
-            np.uint8
-        )
-        return round(a.x + lateral), round(a.y - 0.67 * a.radius + lift)
+    moved = cv.remap(photo, x, source, cv.INTER_CUBIC, borderMode=cv.BORDER_REPLICATE)
+    still = np.abs(source - y) < 0.02
+    moved[still] = photo[still]
+    return moved
 
 
 def digit(c, width, height):
@@ -413,7 +380,7 @@ def put(frame, point, item):
 
 def animate(photo, stream):
     left, right = locate(photo)
-    arms = [Forearm(photo, a) for a in (left, right)]
+    arms = [Forearm(a) for a in (left, right)]
     step = min(142, (left.x - 74) / 3)
     digits = [
         digit(c, round(step * 0.80), round(min(143, step * 1.22))) for c in "20267"
@@ -421,17 +388,16 @@ def animate(photo, stream):
     amp = min(26.5, 0.326 * min(left.radius, right.radius))
 
     def picture(index):
-        frame = photo.copy()
         lift = amp * math.cos(2 * math.pi * index / FRAMES)
-        spots = [
-            arm.project(frame, d - amp * 0.63) for arm, d in zip(arms, (lift, -lift))
-        ]
+        lifts = (lift, -lift)
+        frame = bend(photo, arms, lifts)
+        spots = [arm.spot(d) for arm, d in zip(arms, lifts)]
         for j in range(3):
             put(
                 frame,
                 (
                     round(left.x - (3 - j) * step),
-                    round(left.y - 0.66 * left.radius + amp * 0.37 + 7),
+                    round(left.y - 0.67 * left.radius + amp),
                 ),
                 digits[j],
             )
