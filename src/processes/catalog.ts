@@ -16,6 +16,10 @@ import {
 } from "./character-emoji/production.js";
 import { composedProduction } from "./composed/production.js";
 import { crtProduction } from "./crt/production.js";
+import {
+    loadingGifProduction,
+    newYearGifProduction,
+} from "./loading-gif/production.js";
 import { studioProduction } from "./maker-app-studio/production.js";
 import {
     narrativeMonumentProduction,
@@ -60,6 +64,8 @@ import type { TemplateMasterSourceRunLookup } from "./template-master/source-run
 export const productionCatalog: readonly ProductionProcess[] = Object.freeze([
     posterProduction,
     crtProduction,
+    loadingGifProduction,
+    newYearGifProduction,
     paleWatercolorProduction,
     rawHumanismProduction,
     narrativeMonumentProduction,

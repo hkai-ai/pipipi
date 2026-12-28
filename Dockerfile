@@ -21,6 +21,15 @@ ENV NODE_ENV=production \
     ASYNC_PROCESS_RUNS_ENABLED=false
 WORKDIR /app
 
+# 加载动图的模型仅在构建时下载，Worker 不接收模型地址或脚本。
+COPY renderers/loading-gif/requirements.txt ./renderers/loading-gif/
+RUN apt-get update && apt-get install -y --no-install-recommends python3-venv libgomp1 ca-certificates \
+    && rm -rf /var/lib/apt/lists/* \
+    && python3 -m venv artifacts/loading-gif/venv \
+    && artifacts/loading-gif/venv/bin/pip install --only-binary=:all: --no-cache-dir -r renderers/loading-gif/requirements.txt
+ADD --checksum=sha256:8f1d774af7212af31a43c6a658660c7beeee89b04bc669bf7583680f97ffc694 --chmod=0444 https://huggingface.co/AXERA-TECH/YOLO11-Seg/resolve/9780eeb1abd166b2950d35d2e208a0d36b3c6963/yolo11s-seg.onnx ./artifacts/loading-gif/model.onnx
+COPY renderers/new-year-gif/render.py ./renderers/new-year-gif/
+COPY renderers/loading-gif/render.py renderers/loading-gif/MODELS.md ./renderers/loading-gif/
 COPY --from=production-dependencies --chown=node:node /app/node_modules ./node_modules
 COPY --from=build --chown=node:node /app/dist ./dist
 COPY --chown=node:node package.json package-lock.json ./
@@ -63,6 +72,7 @@ COPY --chown=node:node .pi/skills/product-remix-method ./.pi/skills/product-remi
 COPY --chown=node:node .pi/skills/maker-app-studio-reader ./.pi/skills/maker-app-studio-reader
 
 USER node
+RUN --network=none artifacts/loading-gif/venv/bin/python -I -c "import runpy; runpy.run_path('renderers/new-year-gif/render.py'); runpy.run_path('renderers/loading-gif/render.py')['open_model']()"
 # 在成品镜像内校验全部固定 Skill（含可选 Process），不访问外部服务。
 RUN --network=none node --input-type=module --eval \
     "import { createProductionSkillBindings } from './dist/app/runtime-skills.js'; createProductionSkillBindings({ COMPOSED_TASK_ENABLED: 'true', MAKER_STUDIO_CALLBACK_BASE_URL: 'https://studio.invalid' });"
