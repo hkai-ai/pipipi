@@ -16,6 +16,10 @@ SCALE = 1024 / SIDE
 CHIN = 376
 # 模型画的格线可能偏一两个像素，每格裁掉一圈再放大。
 TRIM = 8
+# 模型每格都会重画发丝、花边和花草，差别超过这个幅度才算手臂移动。
+DIFFERENT = 34
+# 重画的头发与原来的差别通常在这个幅度以内，再大就是手臂经过。
+REDRAWN = 70
 FRAMES = 24
 PERIOD = 970
 
@@ -135,6 +139,61 @@ def change(a, b):
     return np.linalg.norm(a - b, axis=2)
 
 
+def patch(a, b):
+    # 两张图明显不同的区域，边缘羽化。
+    area = (change(a, b) > DIFFERENT).astype(np.uint8)
+    area = cv.morphologyEx(area, cv.MORPH_CLOSE, oval(15))
+    area = cv.morphologyEx(area, cv.MORPH_OPEN, oval(7))
+    return blur(cv.dilate(area, oval(13)).astype(np.float32), 4)[..., None]
+
+
+def erase(base, views, box, centres, anchor, radius):
+    """手臂以外统一换成同一份画面；模型每格重画的头发、花边不会跟着手臂出现。"""
+    base = base[box].astype(np.float32)
+    rows, columns = np.indices(base.shape[:2], dtype=np.float32)
+    # 底图手臂挡住的地方：上方取手最低的一格，下方取手最高的一格，整块取用才不会拼出碎片。
+    lower = smooth((rows - anchor) / 12 + 0.5)[..., None].astype(np.float32)
+    behind = views[0] * (1 - lower) + views[-1] * lower
+    plate = base + (behind - base) * patch(base, behind)
+    gaps = [change(v, plate) for v in views]
+    # 从手掌和差别很大的地方取手臂的颜色，与身体同色的袖子也能认出来。
+    colors = []
+    for i, (v, gap, (x, y)) in enumerate(zip(views, gaps, centres)):
+        arm = (np.hypot(columns - x, rows - y) < 2 * radius) & (gap > REDRAWN)
+        if i >= len(views) - 3:
+            # 手抬高后，手掌正下方就是袖子。
+            below = (rows > y + 0.9 * radius) & (rows < y + 1.5 * radius)
+            arm |= below & (np.abs(columns - x) < 0.5 * radius)
+        colors.append(blur(v, 3)[arm])
+    colors = np.concatenate(colors)
+    if len(colors) < 100:
+        raise NoArms()
+    colors = colors[:: max(1, len(colors) // 4000)]
+    stop = (cv.TERM_CRITERIA_EPS + cv.TERM_CRITERIA_COUNT, 30, 0.5)
+    cv.setRNGSeed(1)
+    _, _, tones = cv.kmeans(colors, 6, None, stop, 2, cv.KMEANS_PP_CENTERS)
+    result = []
+    for v, gap in zip(views, gaps):
+        soft = blur(v, 3)
+        tone = np.min([np.linalg.norm(soft - c, axis=2) for c in tones], axis=0)
+        # 差别不大时，看它更像手臂还是更像背后的画面。
+        arm = (gap > REDRAWN) | ((gap > 12) & (tone < 26)) | ((gap > DIFFERENT) & (tone < 0.6 * gap))
+        arm = arm.astype(np.uint8)
+        arm = cv.morphologyEx(arm, cv.MORPH_OPEN, oval(7))
+        arm = cv.morphologyEx(arm, cv.MORPH_CLOSE, oval(15))
+        outline, _ = cv.findContours(arm, cv.RETR_EXTERNAL, cv.CHAIN_APPROX_NONE)
+        cv.drawContours(arm, outline, -1, 1, cv.FILLED)
+        # 远离手臂的小块仍是重画的细节。
+        _, marks, sizes, _ = cv.connectedComponentsWithStats(arm)
+        keep = sizes[:, cv.CC_STAT_AREA] > radius**2
+        keep[0] = False
+        arm = keep[marks].astype(np.uint8)
+        # 多留几个像素，袖口的花边和绒毛才完整。
+        arm = blur(cv.dilate(arm, oval(15)).astype(np.float32), 2)[..., None]
+        result.append(plate + (v - plate) * arm)
+    return result
+
+
 def enlarge(photo):
     return cv.resize(photo, (1024, 1024), interpolation=cv.INTER_CUBIC)
 
@@ -160,7 +219,7 @@ def follow(photos, hand):
 
 
 class Arm:
-    """一侧手臂：每个高度都来自模型，相邻高度之间由双向光流过渡。"""
+    """一侧手臂：每个高度都来自模型，相邻高度之间取较近的一格，按光流移动。"""
 
     def __init__(self, panels, photos, hands, bounds):
         # 按实测高度排列，不依赖模型是否逐格均匀，几乎相同的格子只留一个。
@@ -186,12 +245,20 @@ class Arm:
         area = np.max([change(v, w) for v, w in zip(views, views[1:])], axis=0)
         area = np.maximum(area, change(views[0], views[-1]))
         area = np.maximum(area, change(views[0], views[len(views) // 2]))
-        area = (area > 18).astype(np.uint8)
+        # 发丝、花草在各格里总有细小差别，离手的轨迹越远，要求差别越大才算手臂。
+        radius = hands[4][2] / SCALE
+        rows, columns = np.indices((SIDE, SIDE), dtype=np.float32)
+        side = -1 if bounds[0] == 0 else 1
+        outward = (columns - points[:, 0].mean()) * side
+        away = np.maximum(outward / (2 * radius), -outward / (1.4 * radius))
+        away = np.maximum(away, (rows - self.heights[0]) / (1.5 * radius))
+        limit = DIFFERENT * (1 + 2 * np.maximum(away - 0.6, 0) ** 2)
+        area = ((area > limit) & (away < 1.6)).astype(np.uint8)
         area[:CHIN] = 0
         area[:, : bounds[0]] = 0
         area[:, bounds[1] :] = 0
-        area = cv.morphologyEx(area, cv.MORPH_CLOSE, oval(21))
-        area = cv.morphologyEx(area, cv.MORPH_OPEN, oval(9))
+        area = cv.morphologyEx(area, cv.MORPH_CLOSE, oval(15))
+        area = cv.morphologyEx(area, cv.MORPH_OPEN, oval(21))
         shapes, _ = cv.findContours(area, cv.RETR_EXTERNAL, cv.CHAIN_APPROX_NONE)
         # 移动范围必须覆盖最高处的手掌，排除草地等零散差异。
         spot = tuple(float(v) for v in points[-1])
@@ -217,12 +284,18 @@ class Arm:
         self.alpha = alpha[self.box][..., None]
         self.base = base[self.box]
         self.views = {}
-        self.keys = [self.base + (v[self.box] - self.base) * self.alpha for v in views]
+        self.keys = []
+        centres = points - np.float32((x0, y0))
+        arms = [v[self.box].astype(np.float32) for v in views]
+        anchor = hands[4][1] / SCALE - y0
+        for v in erase(panels[4], arms, self.box, centres, anchor, radius):
+            # 每一格只取与底图明显不同的部分，其余用底图，纹理不会随格子闪动。
+            fresh = patch(v, self.base) * self.alpha
+            self.keys.append(self.base + (v - self.base) * fresh)
+        self.covers = [patch(a, b) for a, b in zip(self.keys, self.keys[1:])]
         grays = [
             cv.cvtColor(np.clip(k, 0, 255).astype(np.uint8), cv.COLOR_RGB2GRAY) for k in self.keys
         ]
-        centres = points - np.float32((x0, y0))
-        radius = hands[4][2] / SCALE
         self.moves = []
         for a, b, m, n in zip(grays, grays[1:], centres, centres[1:]):
             # 手的位移已知，先按它对齐再求细节，不会跟丢。
@@ -248,11 +321,12 @@ class Arm:
             return self.keys[i]
         if t > 0.98:
             return self.keys[i + 1]
-        # 交接集中在中段，减少两张图叠在一起的时间。
-        mix = float(smooth((t - 0.3) / 0.4))
+        # 每帧只用较近的一格，两格叠在一起会出现半透明的旧手和旧袖子。
         rise, fall = self.moves[i]
-        view = advance(self.keys[i], rise, t) * (1 - mix)
-        return view + advance(self.keys[i + 1], fall, 1 - t) * mix
+        key, motion, amount = (i, rise, t) if t < 0.5 else (i + 1, fall, 1 - t)
+        key = self.keys[key]
+        # 前后两格相同的衣服和头发不参与位移，不会被手带歪。
+        return key + (advance(key, motion, amount) - key) * self.covers[i]
 
     def draw(self, frame, lift):
         frame[self.box] += (self.view(lift) - self.base) * (self.alpha > 0)

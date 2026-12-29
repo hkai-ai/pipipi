@@ -12,7 +12,7 @@ HANDS = [(292, 560), (534, 558)]
 LIFTS = [0, 12, 26, 38, 50, 64, 76, 88, 100]
 
 
-def panel(lifts=(0, 0), hands=HANDS, seed=1, shift=0):
+def panel(lifts=(0, 0), hands=HANDS, seed=1, shift=0, size=40):
     # 背景与衣服带固定纹理；seed 只改变极轻的噪声，模拟各格独立绘制。
     grain = np.random.default_rng(5).normal(0, 1, (SIDE, SIDE)).astype(np.float32)
     grain = cv.GaussianBlur(grain, (0, 0), 5)
@@ -26,7 +26,7 @@ def panel(lifts=(0, 0), hands=HANDS, seed=1, shift=0):
         cv.circle(image, (x, 200), 14, (30, 24, 20), -1)
     for (x, y), lift in zip(hands, lifts):
         cv.line(image, (x, 410), (x, y - lift), (30, 70, 120), 76)
-        cv.circle(image, (x, y - lift), 40, (255, 226, 194), -1)
+        cv.circle(image, (x, y - lift), size, (255, 226, 194), -1)
     noise = np.random.default_rng(seed).normal(0, 1.5, image.shape)
     return np.roll(np.clip(image + noise, 0, 255).astype(np.uint8), shift, axis=1)
 
@@ -52,6 +52,18 @@ def split(image):
         for y in range(0, 3 * SIDE, SIDE)
         for x in range(0, 3 * SIDE, SIDE)
     ]
+
+
+def redrawn(strength):
+    # 下巴以下每格换一套纹理，模拟模型重画的发丝和花草。
+    cells = split(sheet())
+    for i, cell in enumerate(cells):
+        grain = np.random.default_rng(90 + i).normal(0, 1, (SIDE, SIDE))
+        grain = cv.GaussianBlur(grain.astype(np.float32), (0, 0), 6)
+        grain[: CHIN - 20] = 0
+        cell = cell + grain[..., None] / grain.std() * strength
+        cells[i] = np.clip(cell, 0, 255).astype(np.uint8)
+    return join(cells)
 
 
 def difference(a, b):
@@ -104,6 +116,28 @@ class NewYearTest(unittest.TestCase):
             moved.append(touched)
         self.assertFalse((moved[0] & moved[1]).any())
 
+    def test_redrawn_texture_stays_still(self):
+        # 模型每格都会重画发丝和花草。按真实底图测得的幅度，只有手臂在动，极端时也不能扩散到远处。
+        for strength, reach in ((3, 70), (14, 145)):
+            base, arms = locate(redrawn(strength))
+            for arm, (x, _) in zip(arms, HANDS):
+                for lift in (0, 0.3, 0.7, 1):
+                    moved = np.any(render(base, arm, lift) != base, axis=2)
+                    moved[:, max(0, x - reach) : x + reach] = False
+                    with self.subTest(strength=strength, lift=lift):
+                        self.assertFalse(moved.any())
+
+    def test_hair_beside_arm_is_shared(self):
+        # 紧挨手臂的头发也统一用同一份，不随格子换样子。
+        changed = 0
+        for strength in (6, 8):
+            base, arms = locate(redrawn(strength))
+            for arm, side in zip(arms, (np.s_[152:232], np.s_[594:634])):
+                frames = [render(base, arm, lift) for lift in (0, 0.3, 0.7, 1)]
+                frames = np.stack([cv.GaussianBlur(f, (0, 0), 2) for f in frames])
+                changed += (np.ptp(frames, axis=0).max(axis=2)[:, side] > 12).sum()
+        self.assertLess(changed, 3000)
+
     def test_hand_travels_without_tearing(self):
         base, arms = locate(sheet())
         for arm, (x, y) in zip(arms, HANDS):
@@ -121,6 +155,24 @@ class NewYearTest(unittest.TestCase):
                 centre = centres[1 + sizes.argmax()][1]
                 self.assertLess(abs(centre - (y - 100 * lift)), 7)
                 self.assertLess(abs(centre - arm.height(lift)), 7)
+
+    def test_in_between_has_no_ghost(self):
+        # 模型每格画的手大小略有不同，补出来的画面不能同时露出前后两只手。
+        inner = SIDE - 2 * TRIM
+        cells = []
+        for i, lift in enumerate(LIFTS):
+            cell = panel((lift, lift), seed=i, size=36 if i % 2 else 44)
+            cell = cv.resize(cell, (inner, inner), interpolation=cv.INTER_AREA)
+            cells.append(cv.copyMakeBorder(cell, *[TRIM] * 4, cv.BORDER_REPLICATE))
+        base, arms = locate(join(cells))
+        edges = []
+        for arm, (x, _) in zip(arms, HANDS):
+            for a, b in zip(arm.heights, arm.heights[1:]):
+                middle = ((a + b) / 2 - arm.heights[0]) / (arm.heights[-1] - arm.heights[0])
+                red = render(base, arm, middle)[CHIN:, x - 80 : x + 80, 0]
+                # 背景和衣服不超过 150，手是 255，之间只应剩一圈抗锯齿边缘。
+                edges.append(((red > 160) & (red < 235)).sum())
+        self.assertLess(np.mean(edges), 230)
 
     def test_rejects_unusable_sheets(self):
         mixed = split(sheet())
