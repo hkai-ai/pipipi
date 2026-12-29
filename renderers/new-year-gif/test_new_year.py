@@ -6,7 +6,7 @@ import unittest
 import cv2 as cv
 import numpy as np
 from PIL import Image, ImageSequence
-from render import Forearm, NoArms, animate, bend, locate
+from render import Forearm, NoArms, animate, bend, locate, uncover
 
 
 def puppet(points):
@@ -48,7 +48,7 @@ class NewYearTest(unittest.TestCase):
         with self.assertRaises(NoArms):
             locate(image)
 
-    def test_forearm_follows_palm(self):
+    def test_forearm_moves_without_clothes(self):
         photo = puppet([(467, 792, 70), (854, 790, 72)])
         rng = np.random.default_rng(72)
         photo = np.clip(
@@ -58,9 +58,10 @@ class NewYearTest(unittest.TestCase):
         ).astype(np.uint8)
         arms = locate(photo)
         layers = [Forearm(a) for a in arms]
-        self.assertTrue(np.array_equal(bend(photo, layers, (0, 0)), photo))
+        still = uncover(photo, layers)
+        self.assertTrue(np.array_equal(bend(photo, still, layers, (0, 0)), photo))
         for lift in (-26, 26):
-            frame = bend(photo, layers, (lift, -lift))
+            frame = bend(photo, still, layers, (lift, -lift))
             for layer, d in zip(layers, (lift, -lift)):
                 x, y, r = layer.arm.x, layer.arm.y, layer.arm.radius
                 # 手掌整体平移，不变形。
@@ -69,10 +70,14 @@ class NewYearTest(unittest.TestCase):
                 error = np.abs(frame[moved].astype(int) - photo[box].astype(int))
                 self.assertLess(error.mean(), 2)
                 # 手腕跟随手掌，肩部不动，中间连续过渡且不折叠。
-                column = layer.weight[:, x]
+                column = layer.along
                 self.assertGreater(column[round(y - 0.95 * r)], 0.9)
                 self.assertLess(column[layer.arm.shoulder[1]], 0.02)
-                self.assertLess(np.abs(np.diff(layer.weight, axis=0)).max() * 27, 0.9)
+                self.assertLess(np.abs(np.diff(layer.along)).max() * 27, 0.9)
+            # 手臂层扫过的范围以外，衣服和背景逐像素不变。
+            swept = np.maximum.reduce([layer.alpha for layer in layers]) > 0
+            swept = cv.dilate(swept.astype(np.uint8), np.ones((55, 1), np.uint8))
+            self.assertTrue(np.array_equal(frame[swept == 0], photo[swept == 0]))
             top = min(a.shoulder[1] for a in arms) - 12
             self.assertTrue(np.array_equal(frame[:top], photo[:top]))
             middle = np.s_[:, 648:672]
