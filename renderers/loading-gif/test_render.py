@@ -101,6 +101,22 @@ class RenderTest(unittest.TestCase):
             changed[region] = False
         self.assertFalse(changed.any())
 
+    def test_table_of_dishes(self):
+        # 一桌菜每个碗盘都有加载圈，数量超过上限时截断；复杂画面的体积也要远低于 12 MB 的接收上限。
+        image = np.random.default_rng(1).integers(0, 256, (900, 900, 3), dtype=np.uint8)
+        masks = []
+        for i in range(16):
+            mask = np.zeros(image.shape[:2], np.uint8)
+            y, x = 225 * (i // 4), 225 * (i % 4)
+            mask[y + 20 : y + 205, x + 20 : x + 205] = 1
+            masks.append(mask)
+        self.assertEqual(len(layout(masks[:8])), 8)
+        circles = layout(masks)
+        self.assertEqual(len(circles), 12)
+        stream = io.BytesIO()
+        encode(background(image, circles), circles, stream)
+        self.assertLess(stream.tell(), 4_000_000)
+
     def test_rejects_unreadable_small_and_animated_inputs(self):
         for size, fmt in [((64, 64), "PNG"), ((180, 180), "WEBP")]:
             stream = io.BytesIO()

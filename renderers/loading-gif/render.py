@@ -30,6 +30,9 @@ TARGETS = {
     77,
     79,
 }
+# 一桌菜通常有十来个碗盘，再多画面会太乱。
+LIMIT = 12
+CLEAR = 255
 FRAMES = 44
 PERIOD = 1830
 
@@ -136,7 +139,7 @@ def layout(masks):
         ):
             continue
         circles.append((x, y, float(radius), mask))
-        if len(circles) == 4:
+        if len(circles) == LIMIT:
             break
     return circles
 
@@ -188,17 +191,22 @@ def encode(flat, circles, stream):
     # 全片复用底图索引及调色板，每帧只重画弧线。
     photo = Image.fromarray(flat)
     palette = Image.new("P", (1, 1))
-    colors = photo.quantize(colors=234).getpalette()[:702]
+    # 最后一个颜色编号留作透明，各帧只存有变化的像素，圈再多体积也不会失控。
+    colors = photo.quantize(colors=233).getpalette()[:699]
     palette.putpalette(
         colors + np.repeat(np.linspace(0, 255, 22).round().astype(int), 3).tolist()
     )
     base = np.asarray(photo.quantize(palette=palette))
     frames = []
+    shown = None
     for i in range(FRAMES):
         buf = base.copy()
         for circle in circles:
             draw(buf, flat, palette, circle, (0.5 + i / FRAMES) % 1)
-        frame = Image.fromarray(buf)
+        frame = Image.fromarray(
+            buf if shown is None else np.where(buf == shown, np.uint8(CLEAR), buf)
+        )
+        shown = buf
         frame.putpalette(palette.getpalette())
         frames.append(frame)
     times = [10 * round(i * PERIOD / (10 * FRAMES)) for i in range(FRAMES + 1)]
@@ -210,6 +218,7 @@ def encode(flat, circles, stream):
         duration=np.diff(times).tolist(),
         loop=0,
         disposal=1,
+        transparency=CLEAR,
         optimize=False,
     )
 

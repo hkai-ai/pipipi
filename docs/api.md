@@ -240,7 +240,7 @@ Memebuy 通过 `POST /process-runs` 提交 `maker-app-studio-turn/v1`，传入�
 
 唯一输入 `sourceImageUrl` 必填，使用公网 HTTPS 直链（最长 2048 字符，无凭证、片段、自定义端口或重定向）。仅接收单帧 JPEG、PNG 和 WebP，最大 20,000,000 字节、2400 万像素。按显示方向等比缩小至最长边不超过 960 像素，缩放后短边至少 96 像素。
 
-成功时 `output.image` 返回 `url`、`contentType` 固定为 `image/gif`，尺寸为单帧宽高，临时链接须在 `expiresAt` 前取回。循环时长 1.83 秒，最多四个主体。调用方应保存原始动图字节。
+成功时 `output.image` 返回 `url`、`contentType` 固定为 `image/gif`，尺寸为单帧宽高，临时链接须在 `expiresAt` 前取回。循环时长 1.83 秒，最多十二个主体。调用方应保存原始动图字节。
 
 不合规输入、无法解码或没有合适主体返回 `INVALID_INPUT`。图片拉取、推理或存储准备失败返回 `DEPENDENCY_FAILURE`。上传后结果不明或与图片服务失联时保守返回 `DEPENDENCY_FAILURE_AFTER_COMMIT`，不自动重试。
 
