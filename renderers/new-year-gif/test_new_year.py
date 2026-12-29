@@ -174,6 +174,32 @@ class NewYearTest(unittest.TestCase):
                 edges.append(((red > 160) & (red < 235)).sum())
         self.assertLess(np.mean(edges), 230)
 
+    def test_hand_cut_by_bottom_edge(self):
+        # 最低一格的手贴着底边，抬起时不能把边缘像素拉成竖条。
+        hands = [(292, 600), (534, 598)]
+        base, arms = locate(sheet([0, 24, 36, 46, 56, 66, 78, 88, 100], hands=hands))
+        for arm, (x, _) in zip(arms, hands):
+            for lift in (8, 11):
+                area = np.s_[SIDE - 24 :, x - 45 : x + 45]
+                truth = panel((lift, lift), hands=hands)[area]
+                frame = render(base, arm, lift / 100)[area]
+                with self.subTest(x=x, lift=lift):
+                    self.assertLess(difference(frame, truth).mean(), 20)
+
+    def test_pattern_beside_hand_stays_still(self):
+        # 毛衣花纹与手同色，每格略有错位；手内侧是身体，花纹不能跟着手移动或变糊。
+        cells = split(sheet())
+        for i, cell in enumerate(cells):
+            for x in range(350, 480, 16):
+                for y in range(420, SIDE, 24):
+                    spot = (x + (i * 2 % 3 - 1) * 2, y + i % 2 * 3)
+                    cv.circle(cell, spot, 5, (255, 226, 194), -1)
+        base, arms = locate(join(cells))
+        for arm, area in zip(arms, (np.s_[440:630, 354:387], np.s_[440:630, 439:472])):
+            frames = [render(base, arm, lift)[area] for lift in np.linspace(0, 1, 12)]
+            moved = np.ptp(np.stack(frames), axis=0).max(axis=2) > 40
+            self.assertLess(moved.mean(), 0.02)
+
     def test_rejects_unusable_sheets(self):
         mixed = split(sheet())
         mixed[7] = 255 - mixed[7]

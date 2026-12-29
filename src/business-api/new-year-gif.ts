@@ -10,7 +10,7 @@ const prompt = `An animation sprite sheet of exactly NINE equal square panels in
 Use the reference only for the main subject's identity. Preserve its species, distinctive colors, markings, hair, glasses and outfit. If human, make a refined collectible plush doll that is clearly the same person: keep the face shape, hairstyle, hair color, age and gender. Its face is smooth short-pile felt in one even skin tone with simplified gentle features, matching almond eyes of equal size, a small nose and a small closed smile. No freckles, blotches, skin pores, realistic skin or oversized ears; ears stay under the hair if hidden in the reference. For a pet keep its unique ears, muzzle and markings. No other characters. Replace the entire pose and environment.
 In every panel: front view, warm expression, head level and upright, facing straight into the camera even if the reference is turned or tilted, never in profile. The toy fills the right two thirds of the panel, body centre 62 percent across, left third open scenery. Entire head including ears visible, eyes 34 percent down, chin at 55 percent, upright body cropped at the waist. Two complete arms, elbows bent, close to the body, never spread wide. Each hand is a soft rounded plush mitten or paw in a light tone with its flat palm facing up, about 18 percent of the panel width, in front of the outer edge of the chest, clearly separate from the other hand, and grows naturally out of its forearm or sleeve. Never a detached ball or pom-pom. Both arms and hands stay fully inside the panel.
 Both hands are always level with each other and mirror each other. They travel strictly vertically, never sideways, and every panel is clearly higher than the one before by the same small step. Reading left to right, top row first:
-Panel 1: lowest, hands at waist level, fully visible with a clear gap above the bottom edge, 83 percent down.
+Panel 1: lowest, hands at waist level, 83 percent down. The whole hand and its cuff are visible, with clothing visible below them: nothing of the hand is lower than 93 percent down.
 Panel 2: a little higher, 81 percent down.
 Panel 3: higher again, 79 percent down.
 Panel 4: higher again, 77.5 percent down.
@@ -19,7 +19,7 @@ Panel 6: higher again, 74 percent down.
 Panel 7: higher again, 72 percent down.
 Panel 8: higher again, 70.5 percent down.
 Panel 9: highest, hands at upper chest level just under the collar, 69 percent down.
-The forearms and sleeves bend naturally with the hands. Hands stay below the chin and never cover the face. Nothing is held in the hands. No separate fingers, feet, extra limbs or waving.
+The forearms and sleeves bend naturally with the hands. Each sleeve keeps the same length, cuff, color and pattern in all nine panels, and any knit or printed pattern on the body stays in exactly the same place. Hands stay below the chin and never cover the face. Nothing is held in the hands. No separate fingers, feet, extra limbs or waving.
 Behind it a luminous apricot sunset over a still lake, sun disk in upper left, distant violet mountains and dark meadow below, softly out of focus. Cozy warm rim light, soft front fill, sharp tactile detail, fuzzy fibers. Blank image without ANY typography, digits, logo or watermark.`;
 
 export function newYearClient(
