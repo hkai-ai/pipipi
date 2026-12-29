@@ -1,4 +1,4 @@
-"""从毛绒玩偶底图定位双臂，固定肩部、带动前臂合成跨年慢拍 GIF。"""
+"""从同一玩偶逐格抬手的九个姿势中取出左右手臂，错开半拍合成跨年慢拍 GIF。"""
 
 import io
 import math
@@ -9,7 +9,13 @@ import cv2 as cv
 import numpy as np
 from PIL import Image
 
-SIDE = 1024
+SIDE = 640
+# 找手掌和画数字沿用 1024 的坐标。
+SCALE = 1024 / SIDE
+# 下巴以下才允许变化，脸和天空始终来自第一格。
+CHIN = 376
+# 模型画的格线可能偏一两个像素，每格裁掉一圈再放大。
+TRIM = 8
 FRAMES = 24
 PERIOD = 970
 
@@ -25,6 +31,10 @@ def smooth(t):
 
 def blur(a, sigma):
     return cv.GaussianBlur(a, (0, 0), sigma)
+
+
+def oval(size):
+    return cv.getStructuringElement(cv.MORPH_ELLIPSE, (size, size))
 
 
 def candidates(photo):
@@ -77,204 +87,244 @@ def pair(photo):
     return max(matches)[1:]
 
 
-@dataclass
+def align(sheet):
+    # 九格独立绘制，以中间一格为准，按头部和天空校正平移；差别过大说明不是同一画面。
+    panels = [
+        cv.resize(
+            sheet[y + TRIM : y + SIDE - TRIM, x + TRIM : x + SIDE - TRIM],
+            (SIDE, SIDE),
+            interpolation=cv.INTER_CUBIC,
+        )
+        for y in range(0, 3 * SIDE, SIDE)
+        for x in range(0, 3 * SIDE, SIDE)
+    ]
+    base = panels[4]
+    gray = cv.cvtColor(base, cv.COLOR_RGB2GRAY).astype(np.float32)
+    still = np.zeros((SIDE, SIDE), np.uint8)
+    still[20:CHIN, 20:-20] = 1
+    stop = (cv.TERM_CRITERIA_EPS + cv.TERM_CRITERIA_COUNT, 60, 1e-5)
+    result = []
+    for panel in panels:
+        if panel is base:
+            result.append(base)
+            continue
+        other = cv.cvtColor(panel, cv.COLOR_RGB2GRAY).astype(np.float32)
+        try:
+            _, shift = cv.findTransformECC(
+                gray, other, np.eye(2, 3, dtype=np.float32), cv.MOTION_TRANSLATION, stop, still, 3
+            )
+        except cv.error:
+            raise NoArms() from None
+        if np.abs(shift[:, 2]).max() > 16:
+            raise NoArms()
+        moved = cv.warpAffine(
+            panel,
+            shift,
+            (SIDE, SIDE),
+            flags=cv.INTER_CUBIC | cv.WARP_INVERSE_MAP,
+            borderMode=cv.BORDER_REPLICATE,
+        )
+        if change(base, moved)[20:CHIN, 20:-20].mean() > 16:
+            raise NoArms()
+        result.append(moved)
+    return result
+
+
+def change(a, b):
+    a, b = (blur(v.astype(np.float32), 3) for v in (a, b))
+    return np.linalg.norm(a - b, axis=2)
+
+
+def enlarge(photo):
+    return cv.resize(photo, (1024, 1024), interpolation=cv.INTER_CUBIC)
+
+
+def follow(photos, hand):
+    # 从中间一格向两端逐格找同一只手，相邻格形状最接近。
+    hands = {4: hand}
+    for step in (1, -1):
+        for i in range(4 + step, 4 + 5 * step, step):
+            x, y, r = hands[i - step]
+            patch = photos[i - step][y - r : y + r, x - r : x + r]
+            left, top = max(0, x - r - 40), max(0, y - r - 110)
+            area = photos[i][top : y + r + 110, left : x + r + 40]
+            if min(area.shape[0] - patch.shape[0], area.shape[1] - patch.shape[1]) < 0:
+                raise NoArms()
+            score = cv.matchTemplate(area, patch, cv.TM_CCOEFF_NORMED)
+            _, best, _, (u, v) = cv.minMaxLoc(score)
+            u, v = left + u + r, top + v + r
+            if best < 0.5 or v < r or v + r > 1024 or u < r or u + r > 1024:
+                raise NoArms()
+            hands[i] = u, v, r
+    return [hands[i] for i in range(9)]
+
+
 class Arm:
-    x: int
-    y: int
-    radius: int
-    shoulder: tuple[int, int]
-    outline: np.ndarray
-    palm: np.ndarray
+    """一侧手臂：每个高度都来自模型，相邻高度之间由双向光流过渡。"""
 
+    def __init__(self, panels, photos, hands, bounds):
+        # 按实测高度排列，不依赖模型是否逐格均匀，几乎相同的格子只留一个。
+        order = sorted(range(9), key=lambda i: -hands[i][1])
+        picks = [order[0]]
+        for i in order[1:]:
+            if hands[picks[-1]][1] - hands[i][1] >= 4:
+                picks.append(i)
+        points = np.float32([hands[i][:2] for i in picks]) / SCALE
+        self.heights = points[:, 1]
+        gaps = -np.diff(self.heights)
+        if len(picks) < 4 or not 32 < gaps.sum() < 220 or gaps.max() > 64:
+            raise NoArms()
+        if np.ptp(points[:, 0]) > 64:
+            raise NoArms()
+        # 数字横向固定，立在手掌上沿；取中位数，不受单格误差影响。
+        self.x = float(points[:, 0].mean())
+        tops = [palm_top(photos[i], hands[i]) / SCALE for i in picks]
+        self.top = float(np.median(tops - self.heights))
 
-def trace(lab, point):
-    # 用径向颜色梯度跟踪下半圈手掌和袖口，再沿两侧向上找肩缝。
-    x, y, r = point
-
-    def sample(u, v):
-        return cv.remap(
-            lab,
-            u.astype(np.float32),
-            v.astype(np.float32),
-            cv.INTER_LINEAR,
-            borderMode=cv.BORDER_REPLICATE,
-        )
-
-    def contrast(a, b):
-        return np.minimum(np.linalg.norm(a - b, axis=2), 66)
-
-    hand = palm_edge(lab, point)
-    angles = np.linspace(-0.15 * math.pi, 1.15 * math.pi, 90)[:, None]
-    c, s = np.cos(angles), np.sin(angles)
-    distances = np.arange(round(0.96 * r), round(2.1 * r), 2)[None, :]
-
-    def radial(offset):
-        return sample(x + c * (distances + offset), y + s * (distances + offset))
-
-    scores = contrast(radial(-7), radial(7))
-    # 掌缘通常比袖口更醒目，压低它的得分，有袖口时取外侧的袖口边。
-    turn = np.arctan2(hand[:, 1] - y, hand[:, 0] - x)
-    rim = np.interp(
-        angles, np.unwrap(turn), np.hypot(*(hand - (x, y)).T), period=2 * math.pi
-    )
-    scores = scores * np.where(distances < rim + 0.14 * r, 0.45, 1)
-    scores -= 24 * (distances / r - 1.34) ** 2
-    # 连续路径避免被毛发纹理带偏
-    path = seam(scores, 4.5)
-    radius = distances[0, path][:, None]
-    palm = np.hstack((x + c * radius, y + s * radius))
-    if np.mean(scores[np.arange(len(path)), path]) < 9:
-        raise NoArms()
-    rows = np.arange(round(y - 0.68 * r), round(y - 2.95 * r), -3)[:, None]
-
-    def edge(start):
-        cols = np.arange(max(2, x - 2 * r), min(SIDE - 2, x + 2 * r), 3)[None, :]
-        u, v = np.broadcast_arrays(cols, rows)
-        energy = contrast(sample(u - 6, v), sample(u + 6, v))
-        # 上臂可以内收，不能跨到另一条手臂
-        target = x + (start - x) * np.clip(1 - 0.15 * ((y - rows) / r - 0.7), 0.55, 1)
-        energy -= 18 * ((cols - target) / r) ** 2
-        energy -= 42 * np.maximum(0, np.abs(cols - x) / r - 1.26) ** 2
-        energy -= 55 * np.maximum(0, 0.39 - (cols - x) * np.sign(start - x) / r)
-        energy[0] -= 6 * np.abs(cols[0] - start)
-        return cols[0, seam(energy, 4.5)]
-
-    left = edge(palm[-1, 0])
-    right = edge(palm[0, 0])
-    span = right - left
-    if np.median(span) < 0.65 * r or np.median(span) > 3.55 * r:
-        raise NoArms()
-    u = left[:, None] + span[:, None] * np.linspace(0.18, 0.82, 17)
-    v = np.broadcast_to(rows, u.shape)
-    cross = contrast(sample(u, v - 8), sample(u, v + 8)).mean(axis=1)
-    stop = int(
-        np.argmax(
-            cross - 52 * ((y - rows[:, 0]) / r - 2.48) ** 2 - 55 * (span < 0.7 * r)
-        )
-    )
-    if stop < 6 or np.min(span[: stop + 1]) < r * 0.2:
-        raise NoArms()
-    # 手掌以上仍须有连续的真实袖口边界，排除背景里孤立的两个圆点。
-    band = (y - rows[:, 0] > 1.18 * r) & (np.arange(len(rows)) <= stop)
-    edges = np.column_stack((left, right))[band]
-    levels = np.broadcast_to(rows[band], edges.shape)
-    strength = contrast(sample(edges - 6, levels), sample(edges + 6, levels))
-    if not strength.size or np.mean(strength > 10) < 0.35:
-        raise NoArms()
-    shoulder = (int((left[stop] + right[stop]) / 2), int(rows[stop, 0]))
-
-    def sides(xs):
-        return np.column_stack([xs[: stop + 1], rows[: stop + 1, 0]])
-
-    outline = np.vstack([palm, sides(left), sides(right)[::-1]])
-    return Arm(x, y, r, shoulder, np.rint(outline).astype(np.int32), hand)
-
-
-def seam(scores, penalty):
-    # 动态规划取边缘响应高且相邻采样点偏移小的轮廓
-    idx = np.arange(scores.shape[1])
-    cost = penalty * (idx[:, None] - idx) ** 2
-    prev = scores[0]
-    links = []
-    for row in scores[1:]:
-        values = prev[None, :] - cost
-        links.append(values.argmax(axis=1))
-        prev = row + values.max(axis=1)
-    result = [int(prev.argmax())]
-    for link in reversed(links):
-        result.append(link[result[-1]])
-    return result[::-1]
-
-
-def locate(photo):
-    a, b = pair(photo)
-    lab = blur(cv.cvtColor(photo, cv.COLOR_RGB2LAB).astype(np.float32), 3)
-    arms = [trace(lab, p) for p in (a, b)]
-    if arms[0].outline[:, 0].max() >= arms[1].outline[:, 0].min():
-        raise NoArms()
-    return arms
-
-
-def palm_edge(lab, point):
-    # 与袖口轮廓分开追踪掌缘，优先选掌心由亮到暗的闭合边界。
-    x, y, r = point
-    angle = np.arange(144)[:, None] * (2 * math.pi / 144)
-    dx, dy = np.cos(angle), np.sin(angle)
-    dist = np.arange(round(0.73 * r), round(1.34 * r))[None, :]
-
-    def at(offset):
-        return cv.remap(
-            lab,
-            (x + dx * (dist + offset)).astype(np.float32),
-            (y + dy * (dist + offset)).astype(np.float32),
-            cv.INTER_LINEAR,
-            borderMode=cv.BORDER_REPLICATE,
-        )
-
-    delta = at(-5) - at(5)
-    strength = 0.55 * np.linalg.norm(delta, axis=2) + 0.45 * delta[:, :, 0]
-    score = np.minimum(strength, 60) - 440 * (dist / r - 1.042) ** 2
-    # 在首尾重复一小段以消除闭合处的跳变。
-    path = seam(np.pad(score, ((18, 18), (0, 0)), mode="wrap"), 3.8)[18:-18]
-    radius = dist[0, path][:, None]
-    return np.rint(np.hstack((x + dx * radius, y + dy * radius))).astype(np.int32)
-
-
-class Forearm:
-    """只移动手掌和袖子这一层，沿手臂向肩部连续归零，衣服和背景保持不动。"""
-
-    def __init__(self, arm):
-        self.arm = arm
-        x, y, r = arm.x, arm.y, arm.radius
+        base = panels[4].astype(np.float32)
+        views = [panels[i] for i in picks]
+        area = np.max([change(v, w) for v, w in zip(views, views[1:])], axis=0)
+        area = np.maximum(area, change(views[0], views[-1]))
+        area = np.maximum(area, change(views[0], views[len(views) // 2]))
+        area = (area > 18).astype(np.uint8)
+        area[:CHIN] = 0
+        area[:, : bounds[0]] = 0
+        area[:, bounds[1] :] = 0
+        area = cv.morphologyEx(area, cv.MORPH_CLOSE, oval(21))
+        area = cv.morphologyEx(area, cv.MORPH_OPEN, oval(9))
+        shapes, _ = cv.findContours(area, cv.RETR_EXTERNAL, cv.CHAIN_APPROX_NONE)
+        # 移动范围必须覆盖最高处的手掌，排除草地等零散差异。
+        spot = tuple(float(v) for v in points[-1])
+        shapes = [c for c in shapes if cv.pointPolygonTest(c, spot, True) > -12]
+        if not shapes:
+            raise NoArms()
+        shape = max(shapes, key=cv.contourArea)
+        if not 0.01 < cv.contourArea(shape) / SIDE**2 < 0.3:
+            raise NoArms()
         mask = np.zeros((SIDE, SIDE), np.uint8)
-        cv.fillPoly(mask, [arm.outline], 1)
-        cv.fillPoly(mask, [arm.palm], 1)
-        cv.circle(mask, (x, y), r, 1, -1)
-        outside = cv.distanceTransform(1 - mask, cv.DIST_L2, 5)
-        # 轮廓外留出绒毛的宽度，再羽化接缝。
-        self.alpha = smooth(1 - (outside - 0.15 * r) / (0.1 * r)).astype(np.float32)
-        rows = np.arange(SIDE, dtype=np.float32)
-        # 掌根以下整体移动，越靠近肩部位移越小。
-        top, wrist = arm.shoulder[1], y - 0.8 * r
-        self.along = smooth((rows - top) / (wrist - top))
+        cv.drawContours(mask, [shape], -1, 1, cv.FILLED)
+        alpha = blur(cv.dilate(mask, oval(17)).astype(np.float32), 4)
+        # 羽化不能越过下巴，也不能进入另一侧。
+        alpha *= smooth((np.arange(SIDE)[:, None] - CHIN) / 14)
+        x = np.arange(SIDE)
+        alpha *= smooth((x - bounds[0]) / 8 + (bounds[0] == 0))
+        alpha *= smooth((bounds[1] - x) / 8 + (bounds[1] == SIDE))
+        alpha = np.where(alpha < 0.01, 0, alpha).astype(np.float32)
+        left, top, width, height = cv.boundingRect((alpha > 0).astype(np.uint8))
+        # 只在手臂附近计算，四周留出取样余量。
+        x0, y0 = max(0, left - 24), max(0, top - 24)
+        self.box = np.s_[y0 : top + height + 24, x0 : left + width + 24]
+        self.alpha = alpha[self.box][..., None]
+        self.base = base[self.box]
+        self.views = {}
+        self.keys = [self.base + (v[self.box] - self.base) * self.alpha for v in views]
+        grays = [
+            cv.cvtColor(np.clip(k, 0, 255).astype(np.uint8), cv.COLOR_RGB2GRAY) for k in self.keys
+        ]
+        centres = points - np.float32((x0, y0))
+        radius = hands[4][2] / SCALE
+        self.moves = []
+        for a, b, m, n in zip(grays, grays[1:], centres, centres[1:]):
+            # 手的位移已知，先按它对齐再求细节，不会跟丢。
+            self.moves.append((track(a, b, m, radius, n - m), track(b, a, n, radius, m - n)))
 
-    def spot(self, lift):
-        return self.arm.x, round(self.arm.y - 0.67 * self.arm.radius + lift)
+    def height(self, lift):
+        return float(self.heights[0] + (self.heights[-1] - self.heights[0]) * lift)
+
+    def view(self, lift):
+        # 上升和落下经过相同高度，画面可以复用。
+        lift = round(lift, 6)
+        if lift not in self.views:
+            self.views[lift] = self.blend(lift)
+        return self.views[lift]
+
+    def blend(self, lift):
+        """取 0 到 1 的抬手高度，各格高度不均匀时按实测位置取格。"""
+        places = np.arange(len(self.keys))
+        place = float(np.interp(-self.height(lift), -self.heights, places))
+        i = min(int(place), len(self.keys) - 2)
+        t = place - i
+        if t < 0.02:
+            return self.keys[i]
+        if t > 0.98:
+            return self.keys[i + 1]
+        # 交接集中在中段，减少两张图叠在一起的时间。
+        mix = float(smooth((t - 0.3) / 0.4))
+        rise, fall = self.moves[i]
+        view = advance(self.keys[i], rise, t) * (1 - mix)
+        return view + advance(self.keys[i + 1], fall, 1 - t) * mix
+
+    def draw(self, frame, lift):
+        frame[self.box] += (self.view(lift) - self.base) * (self.alpha > 0)
 
 
-def uncover(photo, arms):
-    # 手臂移开后露出的窄边，用轮廓外侧的镜像纹理补上。
-    hole = np.maximum.reduce([arm.alpha for arm in arms]) >= 1
-    _, labels = cv.distanceTransformWithLabels(
-        hole.astype(np.uint8), cv.DIST_L2, 5, labelType=cv.DIST_LABEL_PIXEL
-    )
-    edge = np.zeros((labels.max() + 1, 2), np.float32)
-    v, u = np.where(~hole)
-    edge[labels[v, u]] = np.column_stack((u, v))
-    y, x = np.indices(hole.shape, dtype=np.float32)
-    near = edge[labels]
-    fill = cv.remap(
-        photo,
-        2 * near[..., 0] - x,
-        2 * near[..., 1] - y,
-        cv.INTER_LINEAR,
-        borderMode=cv.BORDER_REFLECT_101,
-    )
-    return np.where(hole[..., None], fill, photo)
+def locate(sheet):
+    panels = align(sheet)
+    photos = [enlarge(p) for p in panels]
+    hands = [tuple(int(v) for v in hand[:3]) for hand in pair(photos[4])]
+    middle = round((hands[0][0] + hands[1][0]) / 2 / SCALE)
+    sides = [(0, middle), (middle, SIDE)]
+    return panels[4], [
+        Arm(panels, photos, follow(photos, hand), side) for hand, side in zip(hands, sides)
+    ]
 
 
-def bend(photo, still, arms, lifts):
-    x, y = np.meshgrid(*[np.arange(SIDE, dtype=np.float32)] * 2)
-    rows = y[:, 0]
-    frame = still.astype(np.float32)
-    for arm, lift in zip(arms, lifts):
-        # 位移只随行变化，反解来源行后手掌保持原有形状。
-        source = np.interp(rows, rows + lift * arm.along, rows).astype(np.float32)
-        source = np.broadcast_to(source[:, None], y.shape).copy()
-        layer = cv.remap(photo, x, source, cv.INTER_CUBIC, borderMode=cv.BORDER_REPLICATE)
-        alpha = cv.remap(arm.alpha, x, source, cv.INTER_LINEAR)[..., None]
-        frame += (layer - frame) * alpha
-    return np.rint(frame).astype(np.uint8)
+def grid(shape):
+    y, x = np.indices(shape[:2], dtype=np.float32)
+    return np.dstack((x, y))
+
+
+def sample(image, points):
+    return cv.remap(image, points, None, cv.INTER_LINEAR, borderMode=cv.BORDER_REPLICATE)
+
+
+def track(a, b, centre, radius, move):
+    points = grid(a.shape)
+    distance = np.linalg.norm(points - np.float32(centre), axis=2)
+    guide = smooth(1 - (distance - 1.25 * radius) / (1.5 * radius))
+    guide = guide[..., None].astype(np.float32) * move
+    flow = cv.DISOpticalFlow_create(cv.DISOPTICAL_FLOW_PRESET_MEDIUM)
+    flow.setFinestScale(1)
+    detail = flow.calc(a, sample(b, points + guide), None)
+    total = detail + sample(guide, points + detail)
+    # 光流在手臂边缘会突然断开，直接使用会撕出碎块，平滑成连续位移。
+    total = np.dstack([cv.medianBlur(v, 5) for v in cv.split(total)])
+    return Motion(blur(total, 9), np.float32(centre), radius, move)
+
+
+@dataclass
+class Motion:
+    flow: np.ndarray
+    centre: np.ndarray
+    radius: float
+    move: np.ndarray
+
+
+def advance(image, motion, amount):
+    # 反查每个像素从哪里移来，从手掌的位移开始找，手始终在最前。
+    # 位移场已经平滑，用一半分辨率求解再放大。
+    height, width = image.shape[:2]
+    size = ((width + 1) // 2, (height + 1) // 2)
+    ratio = np.float32((width / size[0], height / size[1]))
+    points = (grid(size[::-1]) + 0.5) * ratio - 0.5
+    distance = np.linalg.norm(points - motion.centre - amount * motion.move, axis=2)
+    near = smooth(1 - (distance - motion.radius) / motion.radius)[..., None]
+    drift = -amount * near.astype(np.float32) * motion.move
+    for _ in range(12):
+        drift = 0.4 * drift - 0.6 * amount * sample(motion.flow, points + drift)
+    drift = cv.resize(drift, (width, height), interpolation=cv.INTER_LINEAR)
+    return sample(image, grid(image.shape) + drift)
+
+
+def palm_top(photo, hand):
+    # 数字立在手掌上沿；平摊的手比圆拳头矮，不能只按半径估计。
+    x, y, r = hand
+    lab = blur(cv.cvtColor(photo, cv.COLOR_RGB2LAB).astype(np.float32), 2)
+    half = round(0.35 * r)
+    rows = np.arange(round(y - 1.05 * r), round(y - 0.1 * r))
+    line = lab[:, x - half : x + half].mean(axis=1)
+    edge = np.linalg.norm(line[rows + 5] - line[rows - 5], axis=1)
+    return int(rows[edge.argmax()])
 
 
 def digit(c, width, height):
@@ -393,49 +443,59 @@ def digit(c, width, height):
     return (1 - alpha)[..., None], rgb, pad, width, height
 
 
-def put(frame, point, item):
-    a, fill, pad, w, h = item
-    x, y = point
-    u = x - w // 2 - pad
-    v = y - h - pad
-    i = max(0, -u)
-    j = min(a.shape[1], SIDE - u)
-    tile = frame[v : v + a.shape[0], u + i : u + j]
-    tile[:] = np.clip(tile * a[:, i:j] + fill[:, i:j], 0, 255).astype(np.uint8)
+def put(frame, item, x, y):
+    # 以数字底边中点定位，支持不足一个像素的移动。
+    keep, fill, pad, width, height = item
+    left = math.floor(x - (pad + width / 2) / SCALE) - 2
+    top = math.floor(y - (pad + height) / SCALE) - 2
+    size = tuple(math.ceil(v / SCALE) + 5 for v in keep.shape[1::-1])
+    turn = np.float32(
+        [
+            [1 / SCALE, 0, x - left - (pad + width / 2) / SCALE],
+            [0, 1 / SCALE, y - top - (pad + height) / SCALE],
+        ]
+    )
+    keep = cv.warpAffine(keep[..., 0], turn, size, flags=cv.INTER_LINEAR, borderValue=1)
+    fill = cv.warpAffine(fill, turn, size, flags=cv.INTER_LINEAR)
+    # 数字可能略微超出画面。
+    a, b = max(0, -left), max(0, -top)
+    c, d = min(size[0], SIDE - left), min(size[1], SIDE - top)
+    area = frame[top + b : top + d, left + a : left + c]
+    area *= keep[b:d, a:c, None]
+    area += fill[b:d, a:c]
 
 
-def animate(photo, stream):
-    left, right = locate(photo)
-    arms = [Forearm(a) for a in (left, right)]
-    still = uncover(photo, arms)
-    step = min(142, (left.x - 74) / 3)
-    digits = [
-        digit(c, round(step * 0.80), round(min(143, step * 1.22))) for c in "20267"
-    ]
-    amp = min(26.5, 0.326 * min(left.radius, right.radius))
+def animate(sheet, stream):
+    base, arms = locate(sheet)
+    left, right = arms
+    # 数字沿用 1024 的坐标绘制，粘贴时缩小。
+    step = min(142, (left.x * SCALE - 74) / 3)
+    items = []
+    for c in "20267":
+        keep, fill, *size = digit(c, round(step * 0.80), round(min(143, step * 1.22)))
+        # 缩小前先略微柔化，避免边缘闪烁。
+        items.append((blur(keep, 0.5).reshape(keep.shape), blur(fill, 0.5), *size))
+    sink = 9
 
     def picture(index):
-        lift = amp * math.cos(2 * math.pi * index / FRAMES)
-        lifts = (lift, -lift)
-        frame = bend(photo, still, arms, lifts)
-        spots = [arm.spot(d) for arm, d in zip(arms, lifts)]
+        frame = base.astype(np.float32)
+        spots = []
+        for arm, start in ((left, 0), (right, 0.5)):
+            lift = 0.5 - 0.5 * math.cos(2 * math.pi * (index / FRAMES + start))
+            arm.draw(frame, lift)
+            # 数字只随手直上直下。
+            spots.append((arm.x, arm.height(lift) + arm.top + sink))
+        level = left.height(0.5) + left.top + sink
         for j in range(3):
-            put(
-                frame,
-                (
-                    round(left.x - (3 - j) * step),
-                    round(left.y - 0.67 * left.radius + amp),
-                ),
-                digits[j],
-            )
-        for spot, shape in zip(spots, digits[3:]):
-            put(frame, spot, shape)
-        return cv.resize(frame, (640, 640), interpolation=cv.INTER_AREA)
+            put(frame, items[j], left.x - (3 - j) * step / SCALE, level)
+        for item, (x, y) in zip(items[3:], spots):
+            put(frame, item, x, y)
+        return np.clip(np.rint(frame), 0, 255).astype(np.uint8)
 
-    # 两个半周期对称，只渲染一次，固定色板和颗粒避免背景跳色。
-    images = [picture(i) for i in range(FRAMES // 2 + 1)]
+    # 固定色板和颗粒，避免背景跳色。
+    images = [picture(i) for i in range(FRAMES)]
     palette = Image.fromarray(np.hstack(images[::6])).quantize(colors=256)
-    noise = np.random.default_rng(33).normal(0, 2.55, (640, 640)).astype(np.float32)
+    noise = np.random.default_rng(33).normal(0, 2.55, (SIDE, SIDE)).astype(np.float32)
     noise -= blur(noise, 1.4)
     frames = [
         Image.fromarray(
@@ -443,7 +503,6 @@ def animate(photo, stream):
         ).quantize(palette=palette, dither=0)
         for f in images
     ]
-    frames += frames[-2:0:-1]
     times = [10 * round(i * PERIOD / (10 * FRAMES)) for i in range(FRAMES + 1)]
     frames[0].save(
         stream,
@@ -464,7 +523,7 @@ if __name__ == "__main__":
             io.BytesIO(sys.stdin.buffer.read(20_000_001)),
             formats=("PNG", "JPEG", "WEBP"),
         ) as image:
-            if image.size != (SIDE, SIDE) or getattr(image, "n_frames", 1) != 1:
+            if image.size != (3 * SIDE, 3 * SIDE) or getattr(image, "n_frames", 1) != 1:
                 sys.exit(2)
             animate(np.asarray(image.convert("RGB")), sys.stdout.buffer)
     except NoArms:

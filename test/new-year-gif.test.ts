@@ -112,7 +112,7 @@ describe("跨年慢拍动图", () => {
             expect(url).toBe("https://gateway.example.org/v1/images/edits");
             const form = opts?.body as FormData;
             expect(form.get("model")).toBe("gpt-image-2.6-flare");
-            expect(form.get("size")).toBe("1024x1024");
+            expect(form.get("size")).toBe("1920x1920");
             expect(form.get("quality")).toBe("medium");
             expect(form.getAll("image[]")).toHaveLength(1);
             expect(form.get("prompt")).not.toContain(input.sourceImageUrl);
