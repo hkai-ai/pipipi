@@ -103,14 +103,22 @@ def trace(lab, point):
     def contrast(a, b):
         return np.minimum(np.linalg.norm(a - b, axis=2), 66)
 
+    hand = palm_edge(lab, point)
     angles = np.linspace(-0.15 * math.pi, 1.15 * math.pi, 90)[:, None]
     c, s = np.cos(angles), np.sin(angles)
-    distances = np.arange(round(0.96 * r), round(1.8 * r), 2)[None, :]
+    distances = np.arange(round(0.96 * r), round(2.1 * r), 2)[None, :]
 
     def radial(offset):
         return sample(x + c * (distances + offset), y + s * (distances + offset))
 
-    scores = contrast(radial(-7), radial(7)) - 65 * (distances / r - 1.34) ** 2
+    scores = contrast(radial(-7), radial(7))
+    # 掌缘通常比袖口更醒目，压低它的得分，有袖口时取外侧的袖口边。
+    turn = np.arctan2(hand[:, 1] - y, hand[:, 0] - x)
+    rim = np.interp(
+        angles, np.unwrap(turn), np.hypot(*(hand - (x, y)).T), period=2 * math.pi
+    )
+    scores = scores * np.where(distances < rim + 0.14 * r, 0.45, 1)
+    scores -= 24 * (distances / r - 1.34) ** 2
     # 连续路径避免被毛发纹理带偏
     path = seam(scores, 4.5)
     radius = distances[0, path][:, None]
@@ -159,9 +167,7 @@ def trace(lab, point):
         return np.column_stack([xs[: stop + 1], rows[: stop + 1, 0]])
 
     outline = np.vstack([palm, sides(left), sides(right)[::-1]])
-    return Arm(
-        x, y, r, shoulder, np.rint(outline).astype(np.int32), palm_edge(lab, point)
-    )
+    return Arm(x, y, r, shoulder, np.rint(outline).astype(np.int32), hand)
 
 
 def seam(scores, penalty):
@@ -215,7 +221,7 @@ def palm_edge(lab, point):
 
 
 class Forearm:
-    """手掌带动整条前臂，位移沿手臂向肩部、沿轮廓向外连续归零，不切开图层。"""
+    """只移动手掌和袖子这一层，沿手臂向肩部连续归零，衣服和背景保持不动。"""
 
     def __init__(self, arm):
         self.arm = arm
@@ -225,30 +231,50 @@ class Forearm:
         cv.fillPoly(mask, [arm.palm], 1)
         cv.circle(mask, (x, y), r, 1, -1)
         outside = cv.distanceTransform(1 - mask, cv.DIST_L2, 5)
-        around = smooth(1 - (outside - 0.08 * r) / (1.05 * r))
-        rows = np.arange(SIDE, dtype=np.float32)[:, None]
+        # 轮廓外留出绒毛的宽度，再羽化接缝。
+        self.alpha = smooth(1 - (outside - 0.15 * r) / (0.1 * r)).astype(np.float32)
+        rows = np.arange(SIDE, dtype=np.float32)
         # 掌根以下整体移动，越靠近肩部位移越小。
         top, wrist = arm.shoulder[1], y - 0.8 * r
-        along = smooth((rows - top) / (wrist - top))
-        self.weight = blur((around * along).astype(np.float32), 0.05 * r)
+        self.along = smooth((rows - top) / (wrist - top))
 
     def spot(self, lift):
         return self.arm.x, round(self.arm.y - 0.67 * self.arm.radius + lift)
 
 
-def bend(photo, arms, lifts):
-    # 按原图位置取权重，迭代反解来源行，手掌保持原有形状。
+def uncover(photo, arms):
+    # 手臂移开后露出的窄边，用轮廓外侧的镜像纹理补上。
+    hole = np.maximum.reduce([arm.alpha for arm in arms]) >= 1
+    _, labels = cv.distanceTransformWithLabels(
+        hole.astype(np.uint8), cv.DIST_L2, 5, labelType=cv.DIST_LABEL_PIXEL
+    )
+    edge = np.zeros((labels.max() + 1, 2), np.float32)
+    v, u = np.where(~hole)
+    edge[labels[v, u]] = np.column_stack((u, v))
+    y, x = np.indices(hole.shape, dtype=np.float32)
+    near = edge[labels]
+    fill = cv.remap(
+        photo,
+        2 * near[..., 0] - x,
+        2 * near[..., 1] - y,
+        cv.INTER_LINEAR,
+        borderMode=cv.BORDER_REFLECT_101,
+    )
+    return np.where(hole[..., None], fill, photo)
+
+
+def bend(photo, still, arms, lifts):
     x, y = np.meshgrid(*[np.arange(SIDE, dtype=np.float32)] * 2)
-    field = sum(arm.weight * np.float32(d) for arm, d in zip(arms, lifts))
-    source = y
-    for _ in range(8):
-        source = y - cv.remap(
-            field, x, source, cv.INTER_LINEAR, borderMode=cv.BORDER_REPLICATE
-        )
-    moved = cv.remap(photo, x, source, cv.INTER_CUBIC, borderMode=cv.BORDER_REPLICATE)
-    still = np.abs(source - y) < 0.02
-    moved[still] = photo[still]
-    return moved
+    rows = y[:, 0]
+    frame = still.astype(np.float32)
+    for arm, lift in zip(arms, lifts):
+        # 位移只随行变化，反解来源行后手掌保持原有形状。
+        source = np.interp(rows, rows + lift * arm.along, rows).astype(np.float32)
+        source = np.broadcast_to(source[:, None], y.shape).copy()
+        layer = cv.remap(photo, x, source, cv.INTER_CUBIC, borderMode=cv.BORDER_REPLICATE)
+        alpha = cv.remap(arm.alpha, x, source, cv.INTER_LINEAR)[..., None]
+        frame += (layer - frame) * alpha
+    return np.rint(frame).astype(np.uint8)
 
 
 def digit(c, width, height):
@@ -381,6 +407,7 @@ def put(frame, point, item):
 def animate(photo, stream):
     left, right = locate(photo)
     arms = [Forearm(a) for a in (left, right)]
+    still = uncover(photo, arms)
     step = min(142, (left.x - 74) / 3)
     digits = [
         digit(c, round(step * 0.80), round(min(143, step * 1.22))) for c in "20267"
@@ -390,7 +417,7 @@ def animate(photo, stream):
     def picture(index):
         lift = amp * math.cos(2 * math.pi * index / FRAMES)
         lifts = (lift, -lift)
-        frame = bend(photo, arms, lifts)
+        frame = bend(photo, still, arms, lifts)
         spots = [arm.spot(d) for arm, d in zip(arms, lifts)]
         for j in range(3):
             put(
