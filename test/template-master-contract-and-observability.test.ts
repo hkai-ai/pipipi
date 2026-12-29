@@ -791,19 +791,22 @@ describe("template-master/v1 契约治理与 400 可观测性", () => {
         );
 
         // AC-9: 控制台「异常排查」（/console/stats）与「运行记录」（/console/runs）立即查到，无 unknown/unknown
-        // 统计窗口的上界不包含当前毫秒。
-        vi.setSystemTime(Date.now() + 1);
-        const statsRes = await fetch(`${h.url}/console/stats?hours=24`);
-        expect(statsRes.status).toBe(200);
-        const statsBody = await statsRes.json();
-        expect(statsBody.failures).toContainEqual(
-            expect.objectContaining({
-                process: "template-master",
-                version: "v1",
-                errorCode: "INVALID_INPUT",
-                count: 1,
-            }),
-        );
+        // 记录在响应返回后才写完；统计窗口的上界不包含当前毫秒，每次重查都往后推。
+        const statsBody = await vi.waitFor(async () => {
+            vi.setSystemTime(Date.now() + 1);
+            const statsRes = await fetch(`${h.url}/console/stats?hours=24`);
+            expect(statsRes.status).toBe(200);
+            const found = await statsRes.json();
+            expect(found.failures).toContainEqual(
+                expect.objectContaining({
+                    process: "template-master",
+                    version: "v1",
+                    errorCode: "INVALID_INPUT",
+                    count: 1,
+                }),
+            );
+            return found;
+        });
         expect(statsBody.recentFailures[0]).toMatchObject({
             process: "template-master",
             version: "v1",
@@ -924,9 +927,12 @@ describe("template-master/v1 契约治理与 400 可观测性", () => {
             expect.objectContaining({ path: "/version" }),
         );
 
-        const stored = await (
-            await fetch(`${h.url}/console/runs/${body.runId}`)
-        ).json();
+        // 记录在响应返回后才写完，等它落盘再检查。
+        const stored = await vi.waitFor(async () => {
+            const found = await fetch(`${h.url}/console/runs/${body.runId}`);
+            expect(found.status).toBe(200);
+            return found.json();
+        });
         expect(stored.process).toBe("template-master");
         expect(stored.callerId).toBe("memebuy-uat");
         expect(stored.failureDetail.traceId).toBe("exec-partial-1");

@@ -28,7 +28,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends python3-venv li
     && python3 -m venv artifacts/loading-gif/venv \
     && artifacts/loading-gif/venv/bin/pip install --only-binary=:all: --no-cache-dir -r renderers/loading-gif/requirements.txt
 ADD --checksum=sha256:8f1d774af7212af31a43c6a658660c7beeee89b04bc669bf7583680f97ffc694 --chmod=0444 https://huggingface.co/AXERA-TECH/YOLO11-Seg/resolve/9780eeb1abd166b2950d35d2e208a0d36b3c6963/yolo11s-seg.onnx ./artifacts/loading-gif/model.onnx
-COPY renderers/new-year-gif/render.py ./renderers/new-year-gif/
+COPY renderers/new-year-gif/render.py renderers/new-year-gif/pose.png ./renderers/new-year-gif/
 COPY renderers/loading-gif/render.py renderers/loading-gif/MODELS.md ./renderers/loading-gif/
 COPY --from=production-dependencies --chown=node:node /app/node_modules ./node_modules
 COPY --from=build --chown=node:node /app/dist ./dist

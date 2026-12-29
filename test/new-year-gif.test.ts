@@ -1,4 +1,4 @@
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import sharp from "sharp";
@@ -73,7 +73,7 @@ describe("跨年慢拍动图", () => {
         expect(render.mock.calls[0]?.[2].aborted).toBe(true);
     });
 
-    it("使用受控网关派发一次 Flare，请求只发送单张照片字节，损坏输入在计费前拒绝", async () => {
+    it("使用受控网关派发一次 Flare，请求只发送照片和固定的动作参考图，损坏输入在计费前拒绝", async () => {
         const send = vi.fn(
             async (_url: unknown, _options?: RequestInit) =>
                 new Response("{}", { status: 503 }),
@@ -114,7 +114,13 @@ describe("跨年慢拍动图", () => {
             expect(form.get("model")).toBe("gpt-image-2.6-flare");
             expect(form.get("size")).toBe("1920x1920");
             expect(form.get("quality")).toBe("medium");
-            expect(form.getAll("image[]")).toHaveLength(1);
+            // 顺序与提示词中的 Image 1、Image 2 对应。
+            const [photo, pose, ...rest] = form.getAll("image[]") as File[];
+            expect(rest).toHaveLength(0);
+            expect(photo?.type).toBe("image/jpeg");
+            expect(Buffer.from((await pose?.arrayBuffer()) ?? [])).toEqual(
+                await readFile("renderers/new-year-gif/pose.png"),
+            );
             expect(form.get("prompt")).not.toContain(input.sourceImageUrl);
             expect(new Headers(opts?.headers).get("idempotency-key")).toBe(
                 "two",

@@ -12,7 +12,7 @@ HANDS = [(292, 560), (534, 558)]
 LIFTS = [0, 12, 26, 38, 50, 64, 76, 88, 100]
 
 
-def panel(lifts=(0, 0), hands=HANDS, seed=1, shift=0, size=40):
+def panel(lifts=(0, 0), hands=HANDS, seed=1, shift=0, size=40, skin=(255, 226, 194)):
     # 背景与衣服带固定纹理；seed 只改变极轻的噪声，模拟各格独立绘制。
     grain = np.random.default_rng(5).normal(0, 1, (SIDE, SIDE)).astype(np.float32)
     grain = cv.GaussianBlur(grain, (0, 0), 5)
@@ -26,7 +26,7 @@ def panel(lifts=(0, 0), hands=HANDS, seed=1, shift=0, size=40):
         cv.circle(image, (x, 200), 14, (30, 24, 20), -1)
     for (x, y), lift in zip(hands, lifts):
         cv.line(image, (x, 410), (x, y - lift), (30, 70, 120), 76)
-        cv.circle(image, (x, y - lift), size, (255, 226, 194), -1)
+        cv.circle(image, (x, y - lift), size, skin, -1)
     noise = np.random.default_rng(seed).normal(0, 1.5, image.shape)
     return np.roll(np.clip(image + noise, 0, 255).astype(np.uint8), shift, axis=1)
 
@@ -178,12 +178,13 @@ class NewYearTest(unittest.TestCase):
         # 最低一格的手贴着底边，抬起时不能把边缘像素拉成竖条。
         hands = [(292, 600), (534, 598)]
         base, arms = locate(sheet([0, 24, 36, 46, 56, 66, 78, 88, 100], hands=hands))
-        for arm, (x, _) in zip(arms, hands):
-            for lift in (8, 11):
+        for arm, (x, y) in zip(arms, hands):
+            for place in (0.05, 0.1, 0.2):
+                lift = round(y - arm.height(place))
                 area = np.s_[SIDE - 24 :, x - 45 : x + 45]
                 truth = panel((lift, lift), hands=hands)[area]
-                frame = render(base, arm, lift / 100)[area]
-                with self.subTest(x=x, lift=lift):
+                frame = render(base, arm, place)[area]
+                with self.subTest(x=x, place=place):
                     self.assertLess(difference(frame, truth).mean(), 20)
 
     def test_pattern_beside_hand_stays_still(self):
@@ -199,6 +200,118 @@ class NewYearTest(unittest.TestCase):
             frames = [render(base, arm, lift)[area] for lift in np.linspace(0, 1, 12)]
             moved = np.ptp(np.stack(frames), axis=0).max(axis=2) > 40
             self.assertLess(moved.mean(), 0.02)
+
+    def test_dark_hands(self):
+        # 黄身体、深棕色手的角色；深浅与常见玩偶相反。
+        cells = split(sheet(skin=(100, 70, 25)))
+        for cell in cells:
+            hand = np.linalg.norm(cell[CHIN:].astype(float) - (100, 70, 25), axis=2) < 25
+            body = np.zeros(hand.shape, bool)
+            body[:, 200:626] = True
+            cell[CHIN:][body & ~hand] = (240, 185, 50)
+        _, arms = locate(join(cells))
+        for arm, (x, y) in zip(arms, HANDS):
+            self.assertLess(abs(arm.x - x), 8)
+            self.assertLess(abs(arm.heights[0] - y), 8)
+
+    def test_still_circles_are_not_hands(self):
+        # 肩膀、口袋也可能是一对更圆更亮的形状，但不会随手抬起。
+        cells = split(sheet(skin=(165, 150, 130)))
+        for cell in cells:
+            for x in (HANDS[0][0] - 45, HANDS[1][0] + 45):
+                cv.circle(cell, (x, 440), 32, (255, 250, 245), -1)
+        _, arms = locate(join(cells))
+        for arm, (x, _) in zip(arms, HANDS):
+            self.assertLess(abs(arm.x - x), 8)
+
+    def test_hands_drifting_inward_at_top(self):
+        # 最后两格不再抬高，只往胸口收拢，手会离开正上方的数字。
+        cells = split(sheet())
+        for i, drift in ((7, 20), (8, 40)):
+            hands = [(HANDS[0][0] + drift, HANDS[0][1]), (HANDS[1][0] - drift, HANDS[1][1])]
+            cells[i] = split(sheet([76 + 6 * (i - 6)] * 9, hands=hands))[i]
+        _, arms = locate(join(cells))
+        for arm, (x, y) in zip(arms, HANDS):
+            self.assertLess(abs(arm.x - x), 8)
+            self.assertLess(abs(arm.heights[-1] - (y - 76)), 5)
+
+    def test_cut_hand_does_not_flash(self):
+        # 只有最低一格的手被底边裁掉，它没法与上一格衔接，不能单独闪现一帧。
+        hands = [(292, 604), (534, 602)]
+        _, arms = locate(sheet([0, 46, 56, 66, 76, 86, 96, 106, 116], hands=hands))
+        for arm, (_, y) in zip(arms, hands):
+            self.assertLess(abs(arm.heights[0] - (y - 46)), 5)
+
+    def test_flat_palms(self):
+        # 摊平的手掌不是圆形，上亮下暗，按移动也能找到。
+        cells = split(sheet(hands=[]))
+        for cell, lift in zip(cells, LIFTS):
+            for x, y in HANDS:
+                cv.ellipse(cell, (x, y - lift), (52, 24), 0, 180, 360, (185, 140, 95), -1)
+                cv.ellipse(cell, (x, y - lift), (52, 24), 0, 0, 180, (30, 20, 15), -1)
+        _, arms = locate(join(cells))
+        for arm, (x, _) in zip(arms, HANDS):
+            self.assertLess(abs(arm.x - x), 30)
+
+    def test_hands_raised_to_face(self):
+        # 没有脖子的角色会把手抬到脸旁，只用脸部以下的格子，不整张作废。
+        lifts = [0, 30, 60, 90, 120, 150, 180, 205, 230]
+        _, arms = locate(sheet(lifts))
+        for arm in arms:
+            self.assertGreaterEqual(len(arm.heights), 4)
+            self.assertGreater(arm.heights[-1], CHIN + 30)
+
+    def test_elbow_moves_with_hand(self):
+        # 手臂与身体同色，只有伸出身体轮廓的手肘看得出变化；手放低后手肘不能留在高处。
+        cells = split(sheet())
+        for cell, lift in zip(cells, LIFTS):
+            cv.rectangle(cell, (230, 330), (596, SIDE), (240, 185, 50), -1)
+            for (x, y), side in zip(HANDS, (-1, 1)):
+                elbow = (x + side * 62, y - 40 - lift)
+                cv.line(cell, (x + side * 45, 345), elbow, (240, 185, 50), 50)
+                cv.line(cell, elbow, (x, y - lift), (240, 185, 50), 50)
+                cv.circle(cell, (x, y - lift), 40, (100, 70, 25), -1)
+        plain = align(join(cells))
+        base, arms = locate(join(cells))
+        frame = base.astype(np.float32)
+        for arm in arms:
+            arm.draw(frame, 0)
+        # 逐行比较外轮廓：手肘要跟着放低，上臂和前臂之间也不能有凹口。
+        for band in (np.s_[385:620, 150:228], np.s_[385:620, 600:680]):
+            still = (difference(plain[4], plain[0])[band] > 60).sum(axis=1)
+            self.assertGreater(still.max(), 15)
+            self.assertLess((difference(frame, plain[0])[band] > 60).sum(axis=1).max(), 5)
+
+    def test_shadow_fades_at_bottom(self):
+        # 手下方的阴影被底边截断；手上移后不能露出一道齐边。
+        cells = split(sheet())
+        for cell, lift in zip(cells, LIFTS):
+            for x, y in HANDS:
+                cv.rectangle(cell, (x - 38, y - lift), (x + 38, y - lift + 90), (120, 40, 10), -1)
+                cv.circle(cell, (x, y - lift), 40, (255, 226, 194), -1)
+        base, arms = locate(join(cells))
+        for arm, (x, y) in zip(arms, HANDS):
+            for lift in (0.03, 0.05):
+                frame = render(base, arm, lift)[y + 50 :, x - 20 : x + 20].mean(axis=1)
+                steps = np.abs(np.diff(frame, axis=0)).max(axis=1)
+                self.assertLess(steps.max(), 25)
+
+    def test_dark_rim_of_hand_stays(self):
+        # 手掌下缘在暗处，又贴近底边；淡出阴影时不能把手也淡掉。
+        hands = [(292, 580), (534, 580)]
+        cells = split(sheet(hands=hands))
+        for cell, lift in zip(cells, LIFTS):
+            for x, y in hands:
+                below = np.zeros(cell.shape[:2], np.uint8)
+                cv.circle(below, (x, y - lift), 40, 1, -1)
+                below[: y - lift + 18] = 0
+                cell[below > 0] = (150, 133, 114)
+        plain = align(join(cells))
+        base, arms = locate(join(cells))
+        for arm, (x, y) in zip(arms, hands):
+            rim = np.s_[y + 32 : y + 44, x - 12 : x + 12]
+            frame = render(base, arm, 0)
+            self.assertLess(difference(frame, plain[0])[rim].mean(), 12)
 
     def test_rejects_unusable_sheets(self):
         mixed = split(sheet())

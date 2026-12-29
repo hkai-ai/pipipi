@@ -3,6 +3,7 @@
 !renderers/
 !renderers/new-year-gif/
 !renderers/new-year-gif/render.py
+!renderers/new-year-gif/pose.png
 !renderers/loading-gif/
 !renderers/loading-gif/render.py
 !renderers/loading-gif/requirements.txt
