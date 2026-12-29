@@ -1,7 +1,8 @@
-"""从标准输入读取一张静态照片，分割前景并输出循环 GIF。"""
+"""从标准输入读取一张静态照片，给指定方框里的元素加圈并输出循环 GIF；没有方框时自行找元素。"""
 
 import hashlib
 import io
+import json
 import math
 import sys
 from pathlib import Path
@@ -11,25 +12,18 @@ import numpy as np
 import onnxruntime as ort
 from PIL import Image, ImageOps
 
-# 固定 YOLO11s-seg 权重。按 COCO 连续编号选择目标，排除路人、整张桌子和沙发。
+# 固定 YOLO11s-seg 权重。只用它找元素的轮廓，不看它判断的种类。
 MODEL_SHA256 = "8f1d774af7212af31a43c6a658660c7beeee89b04bc669bf7583680f97ffc694"
 SIDE = 640
-TARGETS = {
-    *range(1, 10),
-    *range(14, 29),
-    *range(39, 42),
-    *range(45, 56),
-    58,
-    63,
-    64,
-    65,
-    67,
-    73,
-    74,
-    75,
-    77,
-    79,
-}
+# 同一张照片按三种大小各识别一遍，占满画面的插画缩小后更容易认出。
+ZOOMS = (1, 0.6, 0.42)
+# 有多大把握那里是一个元素：有方框对照时放宽，自行找元素时收紧。
+FAINT = 0.05
+SURE = 0.45
+# 元素占画面的比例。太小是碎片，太大是背景。
+AREAS = (0.004, 0.012, 0.85)
+# 轮廓和方框的吻合程度，达到前者直接采用，低于后者放弃。
+FIT = (0.6, 0.25)
 # 一桌菜通常有十来个碗盘，再多画面会太乱。
 LIMIT = 12
 CLEAR = 255
@@ -68,10 +62,10 @@ def open_model():
     return session
 
 
-def prepare(photo):
+def prepare(photo, zoom=1):
     # 等比缩放后居中补灰边，保持照片中物体的比例。
     h, w = photo.shape[:2]
-    scale = SIDE / max(h, w)
+    scale = SIDE * zoom / max(h, w)
     width, height = max(1, round(w * scale)), max(1, round(h * scale))
     left, top = (SIDE - width) // 2, (SIDE - height) // 2
     padded = np.full((SIDE, SIDE, 3), 114, dtype=np.uint8)
@@ -82,21 +76,16 @@ def prepare(photo):
     return tensor, (left, top, width, height, scale)
 
 
-def select_masks(predictions, prototypes, shape, padding):
+def detect(predictions, prototypes, shape, padding, least=SURE):
+    """返回一次识别中的全部元素：把握和掩膜。"""
     h, w = shape
     left, top, width, height, scale = padding
-    scores = predictions[:, 4:84].max(axis=1)
-    labels = predictions[:, 4:84].argmax(axis=1)
+    # 把各种类的把握加起来：不确定是猫是狗，也能确定那里有个东西。
+    scores = np.minimum(predictions[:, 4:84].sum(axis=1), 1)
     boxes = predictions[:, :4].copy()
     boxes[:, :2] -= boxes[:, 2:] / 2
-    keep = cv.dnn.NMSBoxes(boxes.tolist(), scores.tolist(), 0.12, 0.55)
-    table = any(labels[i] in (39, 40, 41, 45) and scores[i] >= 0.5 for i in keep)
     basis = prototypes.reshape(32, -1)
-    for i in keep:
-        label = labels[i]
-        minimum = 0.15 if table and label == 45 else 0.45
-        if label not in TARGETS or scores[i] < minimum:
-            continue
+    for i in cv.dnn.NMSBoxes(boxes.tolist(), scores.tolist(), least, 0.55):
         x, y, bw, bh = boxes[i]
         x1 = max(0, round((x - left) / scale))
         y1 = max(0, round((y - top) / scale))
@@ -110,14 +99,164 @@ def select_masks(predictions, prototypes, shape, padding):
         values = cv.resize(padded[top : top + height, left : left + width], (w, h))
         mask = np.zeros((h, w), np.uint8)
         mask[y1:y2, x1:x2] = values[y1:y2, x1:x2] > 0
-        if mask.mean() >= 0.012:
-            yield mask
+        if AREAS[0] <= mask.mean() <= AREAS[2]:
+            yield float(scores[i]), mask
 
 
-def segment(photo):
-    tensor, padding = prepare(photo)
-    predictions, prototypes = open_model().run(None, {"images": tensor})
-    return select_masks(predictions[0].T, prototypes[0], photo.shape[:2], padding)
+def select_masks(items):
+    """自行找元素：按把握从高到低取，同一处只留一个。"""
+    masks = []
+    for score, mask in sorted(items, key=lambda item: -item[0]):
+        if score < SURE or mask.mean() < AREAS[1]:
+            continue
+        size = mask.sum()
+        if all(
+            np.count_nonzero(mask & other) < 0.5 * min(size, other.sum())
+            for other in masks
+        ):
+            masks.append(mask)
+    return masks
+
+
+def ellipse(size):
+    return cv.getStructuringElement(cv.MORPH_ELLIPSE, (size, size))
+
+
+def area(box):
+    return max(0, box[2] - box[0]) * max(0, box[3] - box[1])
+
+
+def shared(a, b):
+    return area([*np.maximum(a[:2], b[:2]), *np.minimum(a[2:], b[2:])])
+
+
+def fit(mask, box):
+    """轮廓和方框的吻合程度，0 到 1；细碎或空心的轮廓得分低。"""
+    x, y, w, h = cv.boundingRect(mask)
+    if not w:
+        return 0
+    bounds = (x, y, x + w, y + h)
+    both = shared(bounds, box)
+    ratio = both / (area(bounds) + area(box) - both)
+    if ratio < FIT[1]:
+        return 0
+    part = np.pad(mask[y : y + h, x : x + w], 1)
+    kernel = ellipse(max(3, int(math.sqrt(part.sum()) / 12)) | 1)
+    opened = cv.morphologyEx(part, cv.MORPH_OPEN, kernel).sum()
+    closed = cv.morphologyEx(part, cv.MORPH_CLOSE, kernel).sum()
+    hull = cv.contourArea(cv.convexHull(cv.findNonZero(part)))
+    return ratio * opened / closed * min(1, part.sum() / (0.7 * max(hull, 1)))
+
+
+def solid(mask):
+    """补上轮廓里的空洞和窄缝，去掉零星碎块。"""
+    size = max(3, int(math.sqrt(mask.sum()) / 14)) | 1
+    # 四周留白后再合拢，贴着画面边缘的轮廓不会缺口。
+    wide = cv.morphologyEx(np.pad(mask, size), cv.MORPH_CLOSE, ellipse(size))
+    contours, _ = cv.findContours(wide, cv.RETR_EXTERNAL, cv.CHAIN_APPROX_NONE)
+    least = 0.05 * max(map(cv.contourArea, contours), default=0)
+    result = np.zeros_like(wide)
+    keep = [c for c in contours if cv.contourArea(c) >= least]
+    cv.drawContours(result, keep, -1, 1, -1)
+    return result[size:-size, size:-size].copy()
+
+
+def cutout(photo, box, others):
+    """模型没有合适的轮廓时，按颜色从方框里抠出元素。"""
+    h, w = photo.shape[:2]
+    x1, y1, x2, y2 = box
+    dx, dy = 0.2 * (x2 - x1) + 6, 0.2 * (y2 - y1) + 6
+    left, top = int(max(0, x1 - dx)), int(max(0, y1 - dy))
+    right, bottom = int(min(w, x2 + dx)), int(min(h, y2 + dy))
+    crop = photo[top:bottom, left:right]
+    scale = min(1, 240 / max(crop.shape[:2]))
+    small = cv.resize(crop, None, fx=scale, fy=scale, interpolation=cv.INTER_AREA)
+    small = cv.bilateralFilter(small, 7, 40, 7)
+
+    def region(value):
+        u1, v1, u2, v2 = (np.subtract(value, (left, top, left, top)) * scale).round()
+        return slice(max(0, int(v1)), int(v2)), slice(max(0, int(u1)), int(u2))
+
+    # 方框外是背景，正中一小块是元素，方框里的其他元素不算。
+    marks = np.full(small.shape[:2], cv.GC_BGD, np.uint8)
+    rows, columns = region(box)
+    marks[rows, columns] = cv.GC_PR_FGD
+    if np.mean(marks == cv.GC_BGD) < 0.02:
+        marks[:2] = marks[:, :2] = marks[:, -2:] = cv.GC_BGD
+    center = (columns.start + columns.stop) // 2, (rows.start + rows.stop) // 2
+    axes = (
+        max(1, (columns.stop - columns.start) // 7),
+        max(1, (rows.stop - rows.start) // 7),
+    )
+    cv.ellipse(marks, center, axes, 0, 0, 360, cv.GC_FGD, -1)
+    for other in others:
+        marks[region(other)] = cv.GC_BGD
+    empty = np.zeros((h, w), np.uint8)
+    front = (marks == cv.GC_FGD) | (marks == cv.GC_PR_FGD)
+    if not front.any() or front.all():
+        return empty
+    cv.setRNGSeed(1)
+    models = np.zeros((1, 65)), np.zeros((1, 65))
+    cv.grabCut(small, marks, None, *models, 5, cv.GC_INIT_WITH_MASK)
+    mask = ((marks == cv.GC_FGD) | (marks == cv.GC_PR_FGD)).astype(np.uint8)
+    mask = cv.morphologyEx(mask, cv.MORPH_CLOSE, ellipse(9))
+    mask = cv.morphologyEx(mask, cv.MORPH_OPEN, ellipse(5))
+    size = (right - left, bottom - top)
+    empty[top:bottom, left:right] = cv.resize(mask * 255, size) > 127
+    return empty
+
+
+def match(photo, items, boxes):
+    """给每个方框配一个轮廓，优先用模型的，都不合适时按颜色抠。"""
+    masks = []
+    for box in boxes:
+        best, mask = max(
+            ((fit(mask, box), mask) for _, mask in items),
+            key=lambda item: item[0],
+            default=(0, None),
+        )
+        if best < FIT[0]:
+            inside = [
+                other
+                for other in boxes
+                if area(other) < 0.6 * area(box)
+                and shared(other, box) > 0.3 * area(other)
+            ]
+            cut = cutout(photo, box, inside)
+            score = fit(cut, box)
+            if score > best:
+                best, mask = score, cut
+        if best >= FIT[1]:
+            masks.append(solid(mask))
+    # 重叠处归较小的元素，手里的杯子和人各自加圈。
+    sizes = [int(mask.sum()) for mask in masks]
+    result = []
+    for i, mask in enumerate(masks):
+        for j, other in enumerate(masks):
+            if (sizes[j], j) < (sizes[i], i):
+                mask = mask & (1 - other)
+        result.append(mask)
+    return result
+
+
+def segment(photo, boxes):
+    model = open_model()
+    items = []
+    for zoom in ZOOMS:
+        tensor, padding = prepare(photo, zoom)
+        predictions, prototypes = model.run(None, {"images": tensor})
+        items += detect(
+            predictions[0].T,
+            prototypes[0],
+            photo.shape[:2],
+            padding,
+            FAINT if boxes else SURE,
+        )
+    h, w = photo.shape[:2]
+    # 方框坐标以千分之一为单位。
+    scaled = [np.multiply(box, (w, h, w, h)) / 1000 for box in boxes]
+    # 方框全都对不上轮廓时，仍自行找元素。
+    return layout(match(photo, items, scaled)) or layout(select_masks(items))
 
 
 def layout(masks):
@@ -226,7 +365,8 @@ def encode(flat, circles, stream):
 if __name__ == "__main__":
     cv.setNumThreads(2)
     image = read_photo(io.BytesIO(sys.stdin.buffer.read(20_000_001)))
-    subjects = layout(segment(image))
+    targets = json.loads(sys.argv[1]) if len(sys.argv) > 1 else []
+    subjects = segment(image, targets)
     if not subjects:
         sys.exit(3)
     encode(background(image, subjects), subjects, sys.stdout.buffer)

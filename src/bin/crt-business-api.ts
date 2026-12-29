@@ -5,6 +5,10 @@ import { resolveCrtEvidencePolicy } from "../business-api/crt-evidence.js";
 import { startCrtBusinessApi } from "../business-api/crt-server.js";
 import { createImageGenerationClient } from "../business-api/image-generation-config.js";
 import {
+    createElementPicker,
+    createGifRenderer,
+} from "../business-api/loading-gif.js";
+import {
     createNewYearRenderer,
     newYearClient,
 } from "../business-api/new-year-gif.js";
@@ -55,6 +59,10 @@ const application = await startCrtBusinessApi(
             { directory, timeoutMs },
         ),
         characterEmojiImageClient,
+        renderGif: createGifRenderer(
+            undefined,
+            createElementPicker(process.env),
+        ),
         renderNewYear: createNewYearRenderer(
             newYearClient(process.env, timeoutMs),
         ),

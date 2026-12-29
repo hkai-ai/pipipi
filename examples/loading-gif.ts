@@ -1,10 +1,13 @@
-/** 本地验收两个 HTTP 入口和真实分割绘制，默认本地绘制加载圈，跨年实测须显式开启付费生图。 */
+/** 本地验收两个 HTTP 入口和真实分割绘制，加载中动图只有配置了模型网关才请看图模型挑元素，跨年实测须显式开启付费生图。 */
 import { mkdir, mkdtemp, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { createProcessingApplication } from "../src/api/application.js";
 import { createProductionRuntime } from "../src/app/business-processes.js";
 import { startCrtBusinessApi } from "../src/business-api/crt-server.js";
-import { createGifRenderer } from "../src/business-api/loading-gif.js";
+import {
+    createElementPicker,
+    createGifRenderer,
+} from "../src/business-api/loading-gif.js";
 
 import {
     createNewYearRenderer,
@@ -55,7 +58,13 @@ const business = await startCrtBusinessApi({
             throw new Error("本流程不使用通用图片编辑入口");
         },
     },
-    renderGif: createGifRenderer(loadPhoto),
+    // 配置了模型网关时与线上一致，由看图模型挑元素；否则只用本地模型。
+    renderGif: createGifRenderer(
+        loadPhoto,
+        process.env.MODEL_GATEWAY_API_KEY
+            ? createElementPicker(process.env)
+            : undefined,
+    ),
     storage: {
         provider: "local",
         async upload({ objectKey, bytes, contentType }) {

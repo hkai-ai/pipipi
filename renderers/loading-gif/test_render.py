@@ -8,8 +8,11 @@ import numpy as np
 from PIL import Image, ImageSequence
 from render import (
     background,
+    detect,
     encode,
+    fit,
     layout,
+    match,
     open_model,
     prepare,
     read_photo,
@@ -27,38 +30,72 @@ class RenderTest(unittest.TestCase):
         np.testing.assert_allclose(tensor[0, :, 191, 0], 114 / 255)
         np.testing.assert_array_equal(tensor[0, :, 192, 0], [1, 0, 0])
 
-    def test_selection_and_padding(self):
-        # 路人、手袋、碗、瓶子、重复手袋和小碎片。瓶子达到阈值才降低碗的门槛。
+    def test_detects_anything_whatever_its_label(self):
+        # 人、手袋和重复的手袋、种类拿不准的角色、把握不足的瓶子、小碎片。
         predictions = np.zeros((6, 116), np.float32)
         predictions[:, :4] = [
-            [320, 320, 640, 256],
             [160, 256, 320, 128],
-            [480, 384, 320, 128],
             [480, 256, 320, 128],
-            [160, 256, 320, 128],
-            [160, 384, 8, 8],
+            [480, 256, 316, 128],
+            [160, 384, 320, 128],
+            [480, 384, 320, 128],
+            [480, 440, 8, 8],
         ]
-        predictions[np.arange(6), 4 + np.array([0, 26, 45, 39, 26, 16])] = [
-            0.99,
+        predictions[range(5), 4 + np.array([0, 26, 26, 15, 39])] = [
             0.9,
-            0.2,
-            0.3,
-            0.7,
             0.8,
+            0.7,
+            0.3,
+            0.3,
         ]
+        predictions[3, 4 + 16] = 0.3
+        predictions[5, 4] = 0.9
         predictions[:, 84] = 1
         prototypes = np.ones((32, 160, 160), np.float32)
         args = (predictions, prototypes, (80, 200), (0, 192, 640, 256, 3.2))
-        selected = list(select_masks(*args))
-        self.assertEqual(len(selected), 1)
-        self.assertEqual(selected[0].shape, (80, 200))
-        self.assertEqual(selected[0][:40, :100].sum(), 4000)
-        self.assertEqual(selected[0].sum(), 4000)
-        predictions[3, 4 + 39] = 0.6
-        selected = list(select_masks(*args))
-        self.assertEqual(len(selected), 3)
-        self.assertEqual(selected[1][5, 150], 1)
-        self.assertEqual(selected[2][70, 150], 1)
+        masks = select_masks(detect(*args))
+        self.assertEqual([mask.sum() for mask in masks], [4000] * 3)
+        self.assertEqual(masks[0][:40, :100].sum(), 4000)
+        self.assertEqual(masks[1][:40, 100:].sum(), 4000)
+        self.assertEqual(masks[2][40:, :100].sum(), 4000)
+        # 有方框对照时保留把握不足的对象，自行找元素时仍不采用。
+        items = list(detect(*args, 0.05))
+        self.assertEqual(len(items), 4)
+        self.assertEqual(len(select_masks(items)), 3)
+
+    def test_matches_boxes_to_outlines(self):
+        photo = np.full((400, 400, 3), 240, np.uint8)
+        person = np.zeros((400, 400), np.uint8)
+        person[50:350, 50:250] = 1
+        cup = np.zeros_like(person)
+        cup[200:260, 180:240] = 1
+        table = np.ones_like(person)
+        # 衣服上的图案会在轮廓里留下空洞。
+        printed = person.copy()
+        printed[100:140, 100:140] = 0
+        items = [(0.9, table), (0.6, printed), (0.1, cup)]
+        boxes = [(50, 50, 250, 350), (180, 200, 240, 260)]
+        first, second = match(photo, items, boxes)
+        self.assertGreater(first[100:140, 100:140].mean(), 0.99)
+        self.assertGreater(np.mean(second[202:258, 182:238]), 0.99)
+        # 重叠处归较小的元素，没有被挑中的桌子不加圈。
+        self.assertFalse(np.any(first & second))
+        self.assertLess(first.sum() + second.sum(), 1.02 * person.sum())
+        self.assertEqual(len(layout([first, second])), 2)
+
+    def test_cuts_out_when_no_outline_fits(self):
+        photo = np.full((300, 300, 3), (90, 140, 230), np.uint8)
+        photo[80:220, 90:210] = (230, 120, 40)
+        # 只有边缘的空心轮廓不能用。
+        ring = np.zeros((300, 300), np.uint8)
+        ring[78:222, 88:212] = 1
+        ring[84:216, 94:206] = 0
+        self.assertLess(fit(ring, (90, 80, 210, 220)), 0.6)
+        (mask,) = match(photo, [(0.9, ring)], [(90, 80, 210, 220)])
+        self.assertGreater(mask[85:215, 95:205].mean(), 0.98)
+        self.assertLess(mask[:70].sum() + mask[230:].sum(), 1)
+        # 方框占满画面也不报错。
+        match(photo, [], [(0, 0, 300, 300)])
 
     def test_model_digest_required_before_loading(self):
         with (

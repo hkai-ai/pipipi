@@ -10,7 +10,7 @@ Memebuy 新模板任务走 `template-from-image/v3`；默认直接使用原图�
 
 [跨年举牌慢拍](docs/processes/memebuy/new-year-gif/README.md) `new-year-gif/v1` 使用单张照片生成毛绒玩偶底图，自动定位双臂并输出 2026 到 2027 的循环 GIF。
 
-[加载中动图](docs/processes/memebuy/loading-gif/README.md) `loading-gif/v1` 接收一张静态照片，使用 YOLO11s-seg 自动定位主体并生成局部虚化、白色加载圈循环转动的 GIF。详见[调用合同](docs/api.md#加载中动图)。
+[加载中动图](docs/processes/memebuy/loading-gif/README.md) `loading-gif/v1` 接收一张静态照片，由看图模型挑选元素、YOLO11s-seg 提取轮廓，生成局部虚化、白色加载圈循环转动的 GIF。详见[调用合同](docs/api.md#加载中动图)。
 
 生产 catalog 登记三十个 Business Process，其中 `composed-task/v1` 与 `maker-app-studio-turn/v1` 默认关闭。文档先按产品场景分组，运行时仍通过统一的 Process identity 和 HTTP Interface 执行：
 

@@ -46,7 +46,7 @@
 
 ## 加载中动图
 
-- 修改 `loading-gif/v1` 时，由内部图片服务固定分割权重与解释器。使用 YOLO11s-seg，模型选择不进入产品请求。用 [本地验收](docs/processes/memebuy/loading-gif/README.md) 核对背景静止、循环时长和原始 GIF 交付。
+- 修改 `loading-gif/v1` 时，由内部图片服务固定分割权重与解释器。用 qwen3.7-flash 挑元素、YOLO11s-seg 取轮廓，模型选择不进入产品请求。用 [本地验收](docs/processes/memebuy/loading-gif/README.md) 核对背景静止、循环时长和原始 GIF 交付。
 
 ## 单服务器发布
 
