@@ -75,12 +75,25 @@ class RenderTest(unittest.TestCase):
         printed[100:140, 100:140] = 0
         items = [(0.9, table), (0.6, printed), (0.1, cup)]
         boxes = [(50, 50, 250, 350), (180, 200, 240, 260)]
-        first, second = match(photo, items, boxes)
-        self.assertGreater(first[100:140, 100:140].mean(), 0.99)
-        self.assertGreater(np.mean(second[202:258, 182:238]), 0.99)
-        # 重叠处归较小的元素，没有被挑中的桌子不加圈。
+        # 杯子被人整个裹住，跟着人一起模糊；没有被挑中的桌子不加圈。
+        for order in (boxes, boxes[::-1]):
+            (mask,) = match(photo, items, order)
+            self.assertGreater(mask[100:140, 100:140].mean(), 0.99)
+            self.assertGreater(mask[200:260, 180:240].mean(), 0.99)
+            self.assertLess(mask.sum(), 1.02 * person.sum())
+            self.assertEqual(len(layout([mask])), 1)
+
+    def test_keeps_separate_ring_for_item_sticking_out(self):
+        photo = np.full((400, 400, 3), 240, np.uint8)
+        person = np.zeros((400, 400), np.uint8)
+        person[50:350, 50:250] = 1
+        cup = np.zeros_like(person)
+        cup[200:260, 225:300] = 1
+        boxes = [(50, 50, 250, 350), (225, 200, 300, 260)]
+        first, second = match(photo, [(0.9, person), (0.8, cup)], boxes)
+        # 重叠处归较小的元素。
+        self.assertGreater(np.mean(second[202:258, 227:298]), 0.99)
         self.assertFalse(np.any(first & second))
-        self.assertLess(first.sum() + second.sum(), 1.02 * person.sum())
         self.assertEqual(len(layout([first, second])), 2)
 
     def test_cuts_out_when_no_outline_fits(self):

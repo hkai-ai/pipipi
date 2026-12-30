@@ -228,15 +228,18 @@ def match(photo, items, boxes):
                 best, mask = score, cut
         if best >= FIT[1]:
             masks.append(solid(mask))
-    # 重叠处归较小的元素，手里的杯子和人各自加圈。
-    sizes = [int(mask.sum()) for mask in masks]
-    result = []
-    for i, mask in enumerate(masks):
-        for j, other in enumerate(masks):
-            if (sizes[j], j) < (sizes[i], i):
-                mask = mask & (1 - other)
-        result.append(mask)
-    return result
+    # 从大到小归并：大半被更大的元素裹住时跟着它一起模糊，不单独加圈。
+    kept = {}
+    for i in sorted(range(len(masks)), key=lambda i: -int(masks[i].sum())):
+        mask = masks[i]
+        host = max(kept, key=lambda j: int((mask & kept[j]).sum()), default=None)
+        if host is not None and (mask & kept[host]).sum() > 0.5 * mask.sum():
+            kept[host] = kept[host] | mask
+            continue
+        # 只有少量重叠时，重叠处归较小的元素。
+        kept = {j: other & (1 - mask) for j, other in kept.items()}
+        kept[i] = mask
+    return [kept[i] for i in sorted(kept)]
 
 
 def segment(photo, boxes):
