@@ -353,6 +353,24 @@ class NewYearTest(unittest.TestCase):
         for arm in arms:
             self.assertGreater(len(arm.keys), 6)
 
+    def test_bad_panels_are_dropped(self):
+        # 个别格子画坏时只丢那几格，其余的照常合成。
+        hidden = split(sheet())
+        # 最低一格的左手没画出来。
+        hidden[0] = split(sheet([(0, 0)] * POSES, hands=HANDS[1:]))[0]
+        cases = {
+            "有一格左右手高度不同": (sheet([*LIFTS[:3], (30, 70), *LIFTS[4:]]), 0),
+            "最低一格离得太远": (sheet([0, *range(70, 120, 5)]), 70),
+            "最低一格少一只手": (join(hidden), 10),
+        }
+        for name, (image, lowest) in cases.items():
+            with self.subTest(name):
+                _, arms = locate(image)
+                for arm, (x, y) in zip(arms, HANDS):
+                    self.assertLess(abs(arm.x - x), 8)
+                    self.assertLess(abs(arm.heights[0] - (y - lowest)), 8)
+                    self.assertGreater(len(arm.keys), 6)
+
     def test_rejects_unusable_sheets(self):
         mixed = split(sheet())
         mixed[7] = 255 - mixed[7]

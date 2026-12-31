@@ -21,6 +21,8 @@ CHIN = 376
 TRIM = 8
 FRAMES = 28
 PERIOD = 1120
+# 左右手高度相差超过这么多的格子不用；两手各按自己的高度合成，小幅不同步不影响成品。
+APART = 24
 
 
 class NoArms(ValueError):
@@ -74,23 +76,42 @@ def pair(photos, moves):
     # 多数玩偶是浅色圆手，再找深色手；手掌摊平或颜色居中时轮廓认不出来，按移动找。
     # 每格的手大小差得多时，减底图的画面会跟偏，再只看原图试一次。
     tries = ((hands, both) for hands in choices(photos, moves) for both in (True, False))
+    spare, least = None, None
     for hands, both in tries:
         try:
             tracks = [follow((photos, moves) if both else (photos,), hand) for hand in hands]
         except NoArms:
             continue
         # 圆形的肩膀、阴影不会动，手肘只移动一点，只有手会左右同步抬起一大段。
-        left, right = (np.float32([y for _, y, _ in t]) / SCALE for t in tracks)
-        gap = np.abs((left - left.mean()) - (right - right.mean())).max()
-        if min(np.ptp(left), np.ptp(right)) > 80 and gap < 16:
+        off = uneven(tracks)
+        kept = off < APART
+        heights = np.float32([[y for _, y, _ in t] for t in tracks])[:, kept] / SCALE
+        if kept.sum() < POSES - 3 or np.ptp(heights, axis=1).min() <= 80:
+            continue
+        if off.max() < 16:
             return tracks
-    raise NoArms()
+        # 个别格子画偏时先留着，没有更同步的一对再用；丢格最少的优先。
+        rank = (~kept).sum(), off[kept].mean()
+        if spare is None or rank < least:
+            spare, least = tracks, rank
+    if spare is None:
+        raise NoArms()
+    return spare
+
+
+def uneven(tracks):
+    """每格左右手抬起的高度差多少，已扣除两手固定的高低差；有一只跟丢时为无穷大。"""
+    left, right = (np.float32([y for _, y, _ in t]) / SCALE for t in tracks)
+    return np.nan_to_num(np.abs(left - right - np.nanmedian(left - right)), nan=np.inf)
 
 
 def choices(photos, moves):
     for dark in (False, True):
         yield from match(candidates(photos[MIDDLE], dark))
-    yield seek(photos, moves)
+    try:
+        yield seek(photos, moves)
+    except NoArms:
+        return
 
 
 def seek(photos, moves):
@@ -255,8 +276,9 @@ def enlarge(photo):
 
 
 def follow(layers, hand):
-    # 从中间一格向两端逐格找同一只手，相邻格形状最接近。
-    hands = {MIDDLE: hand}
+    """从中间一格向两端逐格找同一只手，相邻格形状最接近；跟丢后更远的格子记为空位置。"""
+    hands = [(math.nan, math.nan, hand[2])] * POSES
+    hands[MIDDLE] = hand
     for step in (1, -1):
         for i in range(MIDDLE + 1, POSES) if step > 0 else range(MIDDLE - 1, -1, -1):
             x, y, r = hands[i - step]
@@ -272,15 +294,17 @@ def follow(layers, hand):
             _, best, _, (u, v) = cv.minMaxLoc(score)
             u, v = left + u + r, top + v + r
             if best < 0.5 or v < r or v + r > 1024 or u < r or u + r > 1024:
-                raise NoArms()
+                break
             hands[i] = u, v, r
-    return [hands[i] for i in range(POSES)]
+    return hands
 
 
 def usable(tracks):
     """按抬手高度从低到高返回可用的格子，左右手用同样的格子才会同步。"""
     points = np.float32([[hand[:2] for hand in hands] for hands in tracks]) / SCALE
-    order = np.argsort(-points[:, :, 1].mean(axis=0), kind="stable").tolist()
+    kept = uneven(tracks) < APART
+    order = np.argsort(-points[:, :, 1].mean(axis=0), kind="stable")
+    order = order[kept[order]].tolist()
     # 手下方还有袖口，离底边太近时袖口已经被裁掉。
     room = np.float32([[1.3 * hands[MIDDLE][2] / SCALE] for hands in tracks])
     bottom = (points[:, :, 1] + room).max(axis=0)
@@ -302,16 +326,23 @@ class Arm:
     def __init__(self, views, base, photos, hands, bounds, order):
         # 按实测高度排列，不依赖模型是否逐格均匀，几乎相同的格子只留一个。
         order = sorted(order, key=lambda i: -hands[i][1])
+        across = np.float32([hands[i][0] for i in order]) / SCALE
+        if np.ptp(across) > 64:
+            # 手横向偏出去的格子不用，数字只能直上直下。
+            order = [i for i, x in zip(order, across) if abs(x - np.median(across)) <= 32]
         picks = [order[0]]
         for i in order[1:]:
             if hands[picks[-1]][1] - hands[i][1] >= 4:
                 picks.append(i)
+        # 最低或最高一格离得太远时补不出中间动作，不用这一格；断在中间才算失败。
+        while len(picks) > 4 and hands[picks[0]][1] - hands[picks[1]][1] > 64 * SCALE:
+            picks.pop(0)
+        while len(picks) > 4 and hands[picks[-2]][1] - hands[picks[-1]][1] > 64 * SCALE:
+            picks.pop()
         points = np.float32([hands[i][:2] for i in picks]) / SCALE
         self.heights = points[:, 1].copy()
         gaps = -np.diff(self.heights)
         if len(picks) < 4 or not 32 < gaps.sum() < 260 or gaps.max() > 64:
-            raise NoArms()
-        if np.ptp(points[:, 0]) > 64:
             raise NoArms()
         # 数字横向固定，立在手掌上沿；取中位数，不受单格误差影响。
         self.x = float(points[:, 0].mean())
