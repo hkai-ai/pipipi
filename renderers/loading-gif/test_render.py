@@ -135,19 +135,24 @@ class RenderTest(unittest.TestCase):
         encode(flat, circles, stream)
         gif = Image.open(stream)
         self.assertEqual(gif.info["loop"], 0)
-        total = 0
+        durations = []
+        arcs = []
         changed = np.zeros(image.shape[:2], bool)
         first = np.asarray(gif.convert("RGB"))
         for frame in ImageSequence.Iterator(gif):
-            total += frame.info["duration"]
-            changed |= np.any(first != np.asarray(frame.convert("RGB")), axis=2)
-        self.assertEqual(total, 1830)
-        self.assertGreater(gif.n_frames, 30)
+            durations.append(frame.info["duration"])
+            pixels = np.asarray(frame.convert("RGB"))
+            changed |= np.any(first != pixels, axis=2)
+            arcs.append(np.all(pixels == 255, axis=2))
+        self.assertEqual(durations, [30] * 50)
         yy, xx = np.indices(changed.shape)
         for x, y, radius, mask in circles:
             self.assertTrue(mask[y, x])
             region = np.hypot(xx - x, yy - y) <= 1.3 * radius + 3
             self.assertTrue(changed[region].any())
+            # 含末帧回到首帧，圆弧每帧都要接着上一帧的位置，不能消失或跳开。
+            for before, after in zip(arcs, arcs[1:] + arcs[:1]):
+                self.assertTrue((before & after & region).any())
             changed[region] = False
         self.assertFalse(changed.any())
 

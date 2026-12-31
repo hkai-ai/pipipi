@@ -27,8 +27,8 @@ FIT = (0.6, 0.25)
 # 一桌菜通常有十来个碗盘，再多画面会太乱。
 LIMIT = 12
 CLEAR = 255
-FRAMES = 44
-PERIOD = 1830
+FRAMES = 50
+FRAME_MS = 30
 
 
 def read_photo(stream):
@@ -301,12 +301,10 @@ def background(photo, circles):
 
 def draw(buf, flat, palette, circle, phase):
     x, y, r, _ = circle
-    # 首帧以最大弧长展示。前后端交替加速，收至一点时切换周期。
-    length = 250 * math.sin(math.pi * phase) ** 2
-    if length < 0.5:
-        return
-    start = 18 + 480 * phase - length / 2
-    angle = np.radians(np.linspace(start, start + length, max(2, round(length))))
+    # 首帧以最大弧长展示。弧长在 60° 到 250° 之间伸缩，每个循环正好转一圈，全程不消失也不跳位。
+    length = 155 + 95 * math.cos(2 * math.pi * phase)
+    start = 258 + 360 * phase - length / 2
+    angle = np.radians(np.linspace(start, start + length, round(length)))
     d = math.ceil(r * 1.25) + 2
     size = d * 6
     line = np.zeros((2 * size, 2 * size), np.uint8)
@@ -344,20 +342,19 @@ def encode(flat, circles, stream):
     for i in range(FRAMES):
         buf = base.copy()
         for circle in circles:
-            draw(buf, flat, palette, circle, (0.5 + i / FRAMES) % 1)
+            draw(buf, flat, palette, circle, i / FRAMES)
         frame = Image.fromarray(
             buf if shown is None else np.where(buf == shown, np.uint8(CLEAR), buf)
         )
         shown = buf
         frame.putpalette(palette.getpalette())
         frames.append(frame)
-    times = [10 * round(i * PERIOD / (10 * FRAMES)) for i in range(FRAMES + 1)]
     frames[0].save(
         stream,
         format="GIF",
         save_all=True,
         append_images=frames[1:],
-        duration=np.diff(times).tolist(),
+        duration=FRAME_MS,
         loop=0,
         disposal=1,
         transparency=CLEAR,

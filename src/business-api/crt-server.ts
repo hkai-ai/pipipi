@@ -713,7 +713,7 @@ export async function startCrtBusinessApi(
             );
             const info = await sharp(bytes, {
                 animated: true,
-                limitInputPixels: 960 * 960 * 44,
+                limitInputPixels: 960 * 960 * 50,
             }).metadata();
             if (
                 info.format !== "gif" ||
@@ -727,8 +727,8 @@ export async function startCrtBusinessApi(
                 (year &&
                     (info.width !== 640 ||
                         info.pageHeight !== 640 ||
-                        info.pages !== 24)) ||
-                info.delay?.reduce((a, b) => a + b, 0) !== (year ? 970 : 1830)
+                        info.pages !== 28)) ||
+                info.delay?.reduce((a, b) => a + b, 0) !== (year ? 1120 : 1500)
             )
                 throw new RenderError("unavailable");
             signal.throwIfAborted();

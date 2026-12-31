@@ -46,7 +46,7 @@ Pipipi 提供 Agent 运行环境（harness）和场景 skill。Process Registrat
 
 ## 当前能力
 
-Memebuy 的 `new-year-gif/v1` 由内部图片服务调用一次受控图片编辑，自动检测生成底图的双手及袖口，固定肩部合成跨年慢拍 GIF。只接收 `sourceImageUrl`，不接受坐标、文字、速度或模型。生图派发后禁止自动重试。
+Memebuy 的 `new-year-gif/v1` 由内部图片服务调用一次受控图片编辑，从生成底图的十一格掌心朝上的抬手姿势中取出手臂和不动的身体，左右错开半拍，合成跨年慢拍 GIF。只接收 `sourceImageUrl`，不接受坐标、文字、速度或模型。生图派发后禁止自动重试。
 
 Memebuy 的 `loading-gif/v1` 由内部图片服务请看图模型挑出该加圈的元素，再对单张照片做分割和局部虚化，绘制循环动图。模型（qwen3.7-flash 挑元素、YOLO11s-seg 取轮廓）、选区、动画节奏由 Pipipi 固定，调用方接收单个 GIF 成品。该流程不使用生成式图片模型。
 

@@ -112,7 +112,7 @@ describe("跨年慢拍动图", () => {
             expect(url).toBe("https://gateway.example.org/v1/images/edits");
             const form = opts?.body as FormData;
             expect(form.get("model")).toBe("gpt-image-2.6-flare");
-            expect(form.get("size")).toBe("1920x1920");
+            expect(form.get("size")).toBe("2560x1920");
             expect(form.get("quality")).toBe("medium");
             // 顺序与提示词中的 Image 1、Image 2 对应。
             const [photo, pose, ...rest] = form.getAll("image[]") as File[];
@@ -133,20 +133,20 @@ describe("跨年慢拍动图", () => {
         const directory = await mkdtemp(join(tmpdir(), "ny-gif-"));
         const gif = await sharp(
             Buffer.concat(
-                Array.from({ length: 24 }, (_, i) =>
-                    Buffer.alloc(640 * 640 * 3, i * 10),
+                Array.from({ length: 28 }, (_, i) =>
+                    Buffer.alloc(640 * 640 * 3, i * 9),
                 ),
             ),
             {
                 raw: {
                     width: 640,
-                    height: 640 * 24,
+                    height: 640 * 28,
                     pageHeight: 640,
                     channels: 3,
                 },
             },
         )
-            .gif({ loop: 0, delay: [50, ...Array(23).fill(40)] })
+            .gif({ loop: 0, delay: Array(28).fill(40) })
             .toBuffer();
         const url = "https://assets.example.org/rendered.gif";
         const upload = vi.fn().mockResolvedValue({ url });

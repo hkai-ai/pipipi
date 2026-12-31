@@ -1,4 +1,4 @@
-"""用合成的九格玩偶验收，不依赖真实用户照片。"""
+"""用合成的十二格玩偶验收，不依赖真实用户照片。"""
 
 import io
 import unittest
@@ -6,10 +6,10 @@ import unittest
 import cv2 as cv
 import numpy as np
 from PIL import Image, ImageSequence
-from render import CHIN, SIDE, TRIM, NoArms, align, animate, locate
+from render import CHIN, COLUMNS, POSES, ROWS, SIDE, TRIM, NoArms, align, animate, locate
 
 HANDS = [(292, 560), (534, 558)]
-LIFTS = [0, 12, 26, 38, 50, 64, 76, 88, 100]
+LIFTS = [0, 10, 20, 30, 40, 50, 60, 70, 80, 90, 100]
 
 
 def panel(lifts=(0, 0), hands=HANDS, seed=1, shift=0, size=40, skin=(255, 226, 194)):
@@ -36,21 +36,26 @@ def sheet(lifts=LIFTS, **options):
     cells = []
     for i, lift in enumerate(lifts):
         pair = lift if isinstance(lift, tuple) else (lift, lift)
-        inner = SIDE - 2 * TRIM
-        cell = cv.resize(panel(pair, seed=i, **options), (inner, inner), interpolation=cv.INTER_AREA)
-        cells.append(cv.copyMakeBorder(cell, *[TRIM] * 4, cv.BORDER_REPLICATE))
-    return join(cells)
+        cells.append(shrink(panel(pair, seed=i, **options)))
+    # 最后一格是没有手臂的身体。
+    return join([*cells, shrink(panel(seed=POSES, hands=[]))])
+
+
+def shrink(cell):
+    inner = SIDE - 2 * TRIM
+    cell = cv.resize(cell, (inner, inner), interpolation=cv.INTER_AREA)
+    return cv.copyMakeBorder(cell, *[TRIM] * 4, cv.BORDER_REPLICATE)
 
 
 def join(cells):
-    return np.vstack([np.hstack(cells[i : i + 3]) for i in (0, 3, 6)])
+    return np.vstack([np.hstack(cells[i : i + COLUMNS]) for i in range(0, POSES + 1, COLUMNS)])
 
 
 def split(image):
     return [
         image[y : y + SIDE, x : x + SIDE].copy()
-        for y in range(0, 3 * SIDE, SIDE)
-        for x in range(0, 3 * SIDE, SIDE)
+        for y in range(0, ROWS * SIDE, SIDE)
+        for x in range(0, COLUMNS * SIDE, SIDE)
     ]
 
 
@@ -92,21 +97,22 @@ class NewYearTest(unittest.TestCase):
         self.check_arms(sheet())
 
     def test_order_and_repeats_do_not_matter(self):
-        self.check_arms(sheet([100, 88, 76, 64, 50, 38, 26, 12, 0]))
-        self.check_arms(sheet([0, 0, 26, 26, 50, 50, 76, 76, 100]))
+        self.check_arms(sheet(LIFTS[::-1]))
+        self.check_arms(sheet([0, 0, 14, 28, 28, 42, 56, 56, 70, 85, 100]))
 
     def test_corrects_small_camera_shift(self):
         cells = split(sheet())
         cells[2] = np.roll(cells[2], 4, axis=1)
         panels = align(join(cells))
         inside = np.s_[60:360, 40:-40]
-        self.assertLess(difference(panels[2], panels[4])[inside].mean(), 6)
+        self.assertLess(difference(panels[2], panels[POSES])[inside].mean(), 6)
 
     def test_only_arms_move(self):
         base, arms = locate(sheet())
         reach = np.zeros((SIDE, SIDE), np.uint8)
         for x, y in HANDS:
-            cv.rectangle(reach, (x - 76, CHIN), (x + 76, y + 76), 1, -1)
+            # 上臂的顶端在下巴线以上一点。
+            cv.rectangle(reach, (x - 76, CHIN - 60), (x + 76, y + 76), 1, -1)
         moved = []
         for arm in arms:
             touched = np.zeros((SIDE, SIDE), bool)
@@ -118,7 +124,7 @@ class NewYearTest(unittest.TestCase):
 
     def test_redrawn_texture_stays_still(self):
         # 模型每格都会重画发丝和花草。按真实底图测得的幅度，只有手臂在动，极端时也不能扩散到远处。
-        for strength, reach in ((3, 70), (14, 145)):
+        for strength, reach in ((3, 82), (14, 145)):
             base, arms = locate(redrawn(strength))
             for arm, (x, _) in zip(arms, HANDS):
                 for lift in (0, 0.3, 0.7, 1):
@@ -128,11 +134,11 @@ class NewYearTest(unittest.TestCase):
                         self.assertFalse(moved.any())
 
     def test_hair_beside_arm_is_shared(self):
-        # 紧挨手臂的头发也统一用同一份，不随格子换样子。
+        # 手臂边上留一圈找接缝，再往外的头发统一用底图，不随格子换样子。
         changed = 0
         for strength in (6, 8):
             base, arms = locate(redrawn(strength))
-            for arm, side in zip(arms, (np.s_[152:232], np.s_[594:634])):
+            for arm, side in zip(arms, (np.s_[152:212], np.s_[614:640])):
                 frames = [render(base, arm, lift) for lift in (0, 0.3, 0.7, 1)]
                 frames = np.stack([cv.GaussianBlur(f, (0, 0), 2) for f in frames])
                 changed += (np.ptp(frames, axis=0).max(axis=2)[:, side] > 12).sum()
@@ -158,12 +164,9 @@ class NewYearTest(unittest.TestCase):
 
     def test_in_between_has_no_ghost(self):
         # 模型每格画的手大小略有不同，补出来的画面不能同时露出前后两只手。
-        inner = SIDE - 2 * TRIM
-        cells = []
+        cells = split(sheet())
         for i, lift in enumerate(LIFTS):
-            cell = panel((lift, lift), seed=i, size=36 if i % 2 else 44)
-            cell = cv.resize(cell, (inner, inner), interpolation=cv.INTER_AREA)
-            cells.append(cv.copyMakeBorder(cell, *[TRIM] * 4, cv.BORDER_REPLICATE))
+            cells[i] = shrink(panel((lift, lift), seed=i, size=36 if i % 2 else 44))
         base, arms = locate(join(cells))
         edges = []
         for arm, (x, _) in zip(arms, HANDS):
@@ -172,12 +175,13 @@ class NewYearTest(unittest.TestCase):
                 red = render(base, arm, middle)[CHIN:, x - 80 : x + 80, 0]
                 # 背景和衣服不超过 150，手是 255，之间只应剩一圈抗锯齿边缘。
                 edges.append(((red > 160) & (red < 235)).sum())
-        self.assertLess(np.mean(edges), 230)
+        # 原画自身约 170，前后两只手叠在一起时约 680。
+        self.assertLess(np.mean(edges), 260)
 
     def test_hand_cut_by_bottom_edge(self):
         # 最低一格的手贴着底边，抬起时不能把边缘像素拉成竖条。
         hands = [(292, 600), (534, 598)]
-        base, arms = locate(sheet([0, 24, 36, 46, 56, 66, 78, 88, 100], hands=hands))
+        base, arms = locate(sheet([0, 20, 28, 36, 44, 52, 62, 72, 82, 91, 100], hands=hands))
         for arm, (x, y) in zip(arms, hands):
             for place in (0.05, 0.1, 0.2):
                 lift = round(y - arm.height(place))
@@ -227,18 +231,18 @@ class NewYearTest(unittest.TestCase):
     def test_hands_drifting_inward_at_top(self):
         # 最后两格不再抬高，只往胸口收拢，手会离开正上方的数字。
         cells = split(sheet())
-        for i, drift in ((7, 20), (8, 40)):
+        for i, drift in ((9, 20), (10, 40)):
             hands = [(HANDS[0][0] + drift, HANDS[0][1]), (HANDS[1][0] - drift, HANDS[1][1])]
-            cells[i] = split(sheet([76 + 6 * (i - 6)] * 9, hands=hands))[i]
+            cells[i] = split(sheet([80 + 6 * (i - 8)] * POSES, hands=hands))[i]
         _, arms = locate(join(cells))
         for arm, (x, y) in zip(arms, HANDS):
             self.assertLess(abs(arm.x - x), 8)
-            self.assertLess(abs(arm.heights[-1] - (y - 76)), 5)
+            self.assertLess(abs(arm.heights[-1] - (y - 80)), 5)
 
     def test_cut_hand_does_not_flash(self):
         # 只有最低一格的手被底边裁掉，它没法与上一格衔接，不能单独闪现一帧。
         hands = [(292, 604), (534, 602)]
-        _, arms = locate(sheet([0, 46, 56, 66, 76, 86, 96, 106, 116], hands=hands))
+        _, arms = locate(sheet([0, 46, 54, 62, 70, 78, 86, 94, 101, 108, 116], hands=hands))
         for arm, (_, y) in zip(arms, hands):
             self.assertLess(abs(arm.heights[0] - (y - 46)), 5)
 
@@ -254,18 +258,28 @@ class NewYearTest(unittest.TestCase):
             self.assertLess(abs(arm.x - x), 30)
 
     def test_hands_raised_to_face(self):
-        # 没有脖子的角色会把手抬到脸旁，只用脸部以下的格子，不整张作废。
-        lifts = [0, 30, 60, 90, 120, 150, 180, 205, 230]
-        _, arms = locate(sheet(lifts))
-        for arm in arms:
-            self.assertGreaterEqual(len(arm.heights), 4)
-            self.assertGreater(arm.heights[-1], CHIN + 30)
+        # 没有脖子的角色会把手抬到脸旁；底图没有手臂，脸旁的格子也照常使用。
+        _, arms = locate(sheet([0, 20, 40, 60, 80, 100, 120, 140, 160, 182, 205]))
+        for arm, (_, y) in zip(arms, HANDS):
+            self.assertLess(abs(arm.heights[0] - y), 8)
+            self.assertLess(abs(arm.heights[-1] - (y - 205)), 8)
+
+    def test_high_hand_leaves_no_ghost(self):
+        # 中间一格的手已经抬过下巴线，不能留在底图上，否则每帧都有半只旧手。
+        base, arms = locate(sheet([0, 20, 40, 60, 80, 105, 150, 160, 170, 185, 205]))
+        for arm, (x, y) in zip(arms, HANDS):
+            for lift in (0, 0.3):
+                top = round(arm.height(lift)) - 60
+                area = render(base, arm, lift)[300:top, x - 35 : x + 35]
+                skin = np.linalg.norm(area - (255, 226, 194), axis=2) < 60
+                self.assertEqual(skin.sum(), 0)
 
     def test_elbow_moves_with_hand(self):
         # 手臂与身体同色，只有伸出身体轮廓的手肘看得出变化；手放低后手肘不能留在高处。
         cells = split(sheet())
-        for cell, lift in zip(cells, LIFTS):
+        for cell in cells:
             cv.rectangle(cell, (230, 330), (596, SIDE), (240, 185, 50), -1)
+        for cell, lift in zip(cells, LIFTS):
             for (x, y), side in zip(HANDS, (-1, 1)):
                 elbow = (x + side * 62, y - 40 - lift)
                 cv.line(cell, (x + side * 45, 345), elbow, (240, 185, 50), 50)
@@ -278,9 +292,25 @@ class NewYearTest(unittest.TestCase):
             arm.draw(frame, 0)
         # 逐行比较外轮廓：手肘要跟着放低，上臂和前臂之间也不能有凹口。
         for band in (np.s_[385:620, 150:228], np.s_[385:620, 600:680]):
-            still = (difference(plain[4], plain[0])[band] > 60).sum(axis=1)
+            still = (difference(plain[POSES], plain[0])[band] > 60).sum(axis=1)
             self.assertGreater(still.max(), 15)
             self.assertLess((difference(frame, plain[0])[band] > 60).sum(axis=1).max(), 5)
+
+    def test_body_outline_joins_plate(self):
+        # 底图的身体比有手臂的格子略宽，手臂下方的轮廓不能出现台阶。
+        cells = split(sheet())
+        for i, cell in enumerate(cells):
+            wide = 6 if i == POSES else 0
+            outline = [(230 - wide, 376), (596 + wide, 376), (596, SIDE), (230, SIDE)]
+            cv.fillPoly(cell, [np.int32(outline)], (240, 185, 50))
+        for cell, lift in zip(cells, LIFTS):
+            for x, y in HANDS:
+                cv.circle(cell, (x, y - lift), 40, (255, 240, 225), -1)
+        base, arms = locate(join(cells))
+        for arm, side in zip(arms, (np.s_[200:260], np.s_[566:626])):
+            frame = render(base, arm, 1)[500:, side]
+            width = (np.linalg.norm(frame - (240, 185, 50), axis=2) < 60).sum(axis=1)
+            self.assertLessEqual(np.abs(np.diff(width)).max(), 3)
 
     def test_shadow_fades_at_bottom(self):
         # 手下方的阴影被底边截断；手上移后不能露出一道齐边。
@@ -313,6 +343,16 @@ class NewYearTest(unittest.TestCase):
             frame = render(base, arm, 0)
             self.assertLess(difference(frame, plain[0])[rim].mean(), 12)
 
+    def test_bad_last_panel_is_never_shown(self):
+        # 模型常把没有手臂的一格画坏：衣服变色、残留手臂。它只用来对齐，不能出现在成品里。
+        cells = split(sheet())
+        cells[POSES][CHIN:] = cells[POSES][CHIN:] // 2 + np.uint8((40, 60, 120))
+        good, _ = locate(sheet())
+        base, arms = locate(join(cells))
+        self.assertLess(difference(base, good)[CHIN + 10 :].mean(), 8)
+        for arm in arms:
+            self.assertGreater(len(arm.keys), 6)
+
     def test_rejects_unusable_sheets(self):
         mixed = split(sheet())
         mixed[7] = 255 - mixed[7]
@@ -321,10 +361,10 @@ class NewYearTest(unittest.TestCase):
         cases = {
             "没有手": sheet(hands=[]),
             "只有一只手": sheet(hands=HANDS[:1]),
-            "没有抬手": sheet([50] * 9),
+            "没有抬手": sheet([50] * POSES),
             "只抬一只手": sheet([(lift, 50) for lift in LIFTS]),
-            "中间缺一大段": sheet([0, 0, 0, 0, 0, 100, 100, 100, 100]),
-            "九格不是同一画面": join(mixed),
+            "中间缺一大段": sheet([0] * 5 + [100] * 6),
+            "各格不是同一画面": join(mixed),
             "镜头移动过大": join(shifted),
         }
         for name, image in cases.items():
@@ -335,12 +375,12 @@ class NewYearTest(unittest.TestCase):
         buf = io.BytesIO()
         animate(sheet(), buf)
         gif = Image.open(buf)
-        self.assertEqual((gif.size, gif.n_frames, gif.info["loop"]), ((640, 640), 24, 0))
+        self.assertEqual((gif.size, gif.n_frames, gif.info["loop"]), ((640, 640), 28, 0))
         frames, times = [], []
         for frame in ImageSequence.Iterator(gif):
             times.append(frame.info["duration"])
             frames.append(np.array(frame.convert("RGB")))
-        self.assertEqual(sum(times), 970)
+        self.assertEqual(sum(times), 1120)
         changed = np.any(np.ptp(np.stack(frames), axis=0) > 0, axis=2)
         # 脸、天空、躯干中线和前三个数字在全部编码帧中不变。
         self.assertFalse(changed[:310].any())
@@ -352,7 +392,7 @@ class NewYearTest(unittest.TestCase):
             above[:, x - 60 : x + 60] = False
         self.assertFalse(above.any())
         # 左右手错开半拍：首帧一低一高，半轮后互换。
-        for index, tops in ((0, (560, 458)), (12, (460, 558))):
+        for index, tops in ((0, (560, 458)), (14, (460, 558))):
             for (x, _), y in zip(HANDS, tops):
                 colour = frames[index][y + 12 : y + 24, x - 10 : x + 10].mean(axis=(0, 1))
                 self.assertGreater(colour[0], 215)

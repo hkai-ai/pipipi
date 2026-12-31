@@ -210,7 +210,7 @@ describe("加载中动图", () => {
                 raw: { width: 128, height: 192, channels: 3, pageHeight: 96 },
             },
         )
-            .gif({ loop: 0, delay: [900, 930] })
+            .gif({ loop: 0, delay: [700, 800] })
             .toBuffer();
         const edit = vi.fn();
         const renderGif = vi.fn().mockResolvedValue(gif);
